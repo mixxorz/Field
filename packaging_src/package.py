@@ -110,7 +110,11 @@ with tempfile.TemporaryDirectory() as temp:
     installed = unpack / exe.relative_to(work)
     if not win:
         installed.chmod(0o755)
-    env = dict(os.environ, FIELD_SMOKE_DIR=str(work), QT_QPA_PLATFORM="offscreen")
+    env = dict(
+        os.environ,
+        FIELD_SMOKE_DIR=str(work),
+        QT_QPA_PLATFORM="windows" if win else "offscreen",
+    )
     run(
         installed,
         "--smoke",

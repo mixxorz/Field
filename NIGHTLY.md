@@ -11,7 +11,7 @@ These are unsigned native launchers with the editable application source. Neithe
 
 * [CI](https://github.com/mixxorz/Field/actions/workflows/ci.yml) runs for pushes and pull requests. It runs the suite and demo entry point on Windows x64, macOS Apple silicon and Linux x64. Linux also verifies the pinned Open Sound Meter sources, compiles the comparison checks and exercises an isolated file-backed PortAudio input.
 * Nightly builds run daily at 18:23 UTC, which is 02:23 the following day in Manila. GitHub may delay scheduled runs. Use **Run workflow** on main for an on-demand build. A change to the nightly workflow itself on main also verifies packaging.
-* Each native job runs tests, builds from a clean checkout, extracts the ZIP and starts its actual executable with --smoke --spectrogram --require-driver using Qt offscreen. This exercises demo analysis, rendering and device enumeration. It cannot verify microphone permissions, physical calibration, interactive desktop behavior or OS trust dialogs.
+* Each native job runs tests, builds from a clean checkout, extracts the ZIP and starts its actual executable with --smoke --spectrogram --require-driver using the native Windows Qt plugin on Windows and Qt offscreen on macOS. This exercises demo analysis, rendering and device enumeration. It cannot verify microphone permissions, physical calibration, interactive desktop behavior or OS trust dialogs.
 * Artifacts named Field-windows-x64, Field-macos-arm64 and Field-macos-x64 include dist/Field-0.7-PLATFORM-SHORTSHA.zip and two smoke PNGs (the dist prefix is removed on upload). Retention is seven days. No tag or release is created. Workflow permissions are read-only for repository contents.
 
 ## Corresponding source

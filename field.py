@@ -1299,6 +1299,9 @@ def main():
 
         def verify():
             try:
+                if sys.platform == "win32" and app.platformName() == "windows":
+                    if not all(w.fontMetrics().inFont(ch) for ch in "Field 0123456789"):
+                        raise RuntimeError("Windows UI font cannot render meter labels")
                 assert w.engine.ticks >= 10 and w.engine.avg is not None
                 if "--require-driver" in sys.argv:
                     assert sd is not None, "PortAudio was not bundled"
