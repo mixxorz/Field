@@ -62,12 +62,11 @@ with tempfile.TemporaryDirectory() as temp:
     c = source / "packaging_src/launcher.c"
     if win:
         run(
-            "clang",
-            "-O2",
-            "-D_CRT_SECURE_NO_WARNINGS",
-            "-fms-runtime-lib=dll",
-            "-o",
-            exe,
+            "clang-cl",
+            "/O2",
+            "/MD",
+            "/D_CRT_SECURE_NO_WARNINGS",
+            f"/Fe:{exe}",
             c,
             cwd=work,
         )
@@ -96,6 +95,18 @@ with tempfile.TemporaryDirectory() as temp:
     else:
         shutil.make_archive(str(result.with_suffix("")), "zip", work, "Field")
         shutil.unpack_archive(result, unpack)
+    # Verify the exact bytes in the extracted deliverable before smoke or upload.
+    payload = unpack / base.relative_to(work)
+    tracked = (
+        subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")[:-1]
+    )
+    for path in tracked:
+        if (payload / "source" / path).read_bytes() != (source / path).read_bytes():
+            raise RuntimeError(f"Source mismatch: {path}")
+    for name in ("LICENSE", "NOTICE.md", "NIGHTLY.md"):
+        if (unpack / "Field" / name).read_bytes() != (source / name).read_bytes():
+            raise RuntimeError(f"Missing or changed notice: {name}")
+    print(f"Verified {len(tracked)} source files and notices at {commit}")
     installed = unpack / exe.relative_to(work)
     if not win:
         installed.chmod(0o755)
