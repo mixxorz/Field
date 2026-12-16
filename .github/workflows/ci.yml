@@ -1,0 +1,41 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            lock: packaging_src/linux.txt
+          - runner: windows-2025
+            lock: locks/win_amd64.txt
+          - runner: macos-15
+            lock: locks/macosx_14_0_arm64.txt
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libegl1 libxkbcommon0 libgl1
+      - run: |
+          python -m pip install --only-binary=:all: --require-hashes -r ${{ matrix.lock }}
+      - run: python -m unittest -v
+      - run: python field.py --smoke --spectrogram --require-driver
+      - if: runner.os == 'Linux'
+        name: Verify OSM, DSP and virtual input
+        run: |
+          sha256sum --check upstream.sha256
+          python generate_osm.py --check
+          python compare_bands.py
+          python check_alsa.py
