@@ -118,7 +118,6 @@ def populate(bar, *widgets):
 
 
 defaults = {
-    "RTA window": ["Detailed", "Quick"],
     "Axis": ["Log", "Third octave", "Linear"],
     "Style": ["Bars", "Line"],
     "Scale": ["Calibrated", "Digital"],
@@ -1031,8 +1030,6 @@ class Field(QWidget):
         self.engine = Engine(
             self.rate, self.offset, self.specs[: self.count.currentIndex() + 1]
         )
-        if self.opts["RTA window"] == "Quick":
-            self.engine.set_window(True)
         self.configureHistory()
         self.reband()
 
@@ -1170,18 +1167,9 @@ class Field(QWidget):
             row, col = divmod(i, 4)
             layout.addWidget(QLabel(title), row * 2, col)
             layout.addWidget(ctrl, row * 2 + 1, col)
-        layout.addWidget(
-            label(
-                "Quick responds sooner. Detailed separates nearby low tones.", size=12
-            ),
-            4,
-            0,
-            1,
-            3,
-        )
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
-        layout.addWidget(done, 4, 3)
+        layout.addWidget(done, 3, 3)
         panel.adjustSize()
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()
@@ -1189,8 +1177,6 @@ class Field(QWidget):
     def graphChanged(self, key, value):
         if value == self.opts[key]:
             return
-        if key == "RTA window":
-            self.engine.set_window(value == "Quick")
         self.opts[key] = value
         self.put("plot", self.opts)
         self.water.update()

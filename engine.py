@@ -115,16 +115,14 @@ class Engine:
         self.preview = {}
         self.over = False
         self.spectrogram = Spectrogram(rate)
-        self.set_window(False)
-
-    def set_window(self, quick):
-        self.size = 2 ** int(np.ceil(np.log2(self.rate * (0.16 if quick else 0.64))))
+        # Aim for 320 ms, rounded up to a radix-2 FFT (16,384 samples at 48 kHz).
+        self.size = 2 ** int(np.ceil(np.log2(self.rate * 0.32)))
         self.filled = 0
         self.buffer = np.zeros(self.size)
         self.hann = np.hanning(self.size)
         self.freq = np.fft.rfftfreq(self.size, 1 / self.rate)
         self.normalization = 2 / (self.size * np.sum(self.hann**2))
-        self.bands(getattr(self, "resolution", 12))
+        self.bands(12)
 
     def bands(self, b):
         self.resolution = b

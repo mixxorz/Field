@@ -134,24 +134,37 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(rows[-1][1][0], rows[-1][1][1])
         self.assertAlmostEqual(rows[-1][1][0], w.engine.meters[1].maximum, places=5)
 
-    def test_quick_settings(self):
+    def test_balanced_window(self):
+        for rate, size in [
+            (32000, 16384),
+            (44100, 16384),
+            (48000, 16384),
+            (88200, 32768),
+            (96000, 32768),
+            (176400, 65536),
+            (192000, 65536),
+        ]:
+            e = Engine(rate, None, [["A", "Fast", 1]])
+            self.assertEqual(e.size, size)
+            self.assertEqual(e.packet, rate // 50)
+            self.assertEqual(e.spectrogram.hop, round(rate * 0.08))
+            for i in range(6):
+                e.feed(tone(rate))
+            self.assertEqual(e.ticks, 6)
+            self.assertAlmostEqual(db(e.avg.sum()), -23.01, delta=0.06)
+        w = field.Field(True)
+        w.put("plot", {**w.opts, "RTA window": "Quick"})
+        w.close()
         w = field.Field(True)
         self.addCleanup(w.close)
-        old = w.engine.size
-        history = w.engine.spectrogram
-
+        self.assertEqual(w.engine.size, 16384)
+        self.assertNotIn("RTA window", w.opts)
         w.settingsBtn.click()
-        panel = w.graphPanel
-        ctrl = next(
-            c
-            for c in panel.findChildren(QComboBox)
-            if c.accessibleName() == "RTA window"
+        self.assertFalse(
+            any(
+                c.accessibleName() == "RTA window"
+                for c in w.graphPanel.findChildren(QComboBox)
+            )
         )
-        ctrl.setCurrentText("Quick")
-        self.assertTrue(panel.isVisible())
-        self.assertEqual(w.engine.size, old // 4)
-        self.assertIs(history, w.engine.spectrogram)
-        self.assertEqual(w.get("plot", {})["RTA window"], "Quick")
-        ctrl.setCurrentText("Detailed")
-        panel.findChild(QPushButton).click()
+        w.graphPanel.findChild(QPushButton).click()
         self.assertIsNone(w.graphPanel)

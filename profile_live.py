@@ -21,7 +21,7 @@ class Stream:
         pass
 
 
-def measure(history, quick):
+def measure(history):
     driver = SimpleNamespace(
         query_devices=lambda: [
             dict(
@@ -65,8 +65,7 @@ def measure(history, quick):
     ), patch.object(plots.HistoryPlot, "draw", image):
         w = field.Field()
         w.opts["History s"] = history
-        if quick:
-            w.opts["RTA window"] = "Quick"
+        w.resize(1320, 900)
         w.avg.setCurrentText("None" if "--none" in sys.argv else "Fast")
         w.show()
         w.run.click()
@@ -133,8 +132,8 @@ def measure(history, quick):
     print(
         "history",
         history,
-        "quick",
-        quick,
+        "FFT",
+        w.engine.size,
         "packet",
         n,
         "distinct RTA paints/s",
@@ -170,4 +169,4 @@ if __name__ == "__main__":
         app.setStyle("Fusion")
         app.setStyleSheet(field.STYLE)
         for seconds in (4, 300):
-            measure(seconds, "--quick" in sys.argv)
+            measure(seconds)

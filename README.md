@@ -4,7 +4,7 @@ A single-input desktop sound analyzer for macOS and Windows. This working build 
 
 ## Live response
 
-For the quickest visual response choose **Graph settings → RTA window → Quick** and **Average → None**. At 48 kHz, Quick uses an 8,192-sample Hann window (171 ms) and Detailed, the default, uses 32,768 samples (683 ms). Detailed separates nearby bass tones better. Fast and Slow averaging smooth the RTA over 250 ms and 1.5 s. These controls do not change SPL response or spectrogram history.
+Field uses one Hann window for the RTA. It rounds 0.32 seconds up to a power of two, giving 16,384 samples at 48 kHz (341 ms, 2.93 Hz per bin). Change octave banding or choose **Average → None** for the quickest visual response. Fast and Slow averaging smooth the RTA over 250 ms and 1.5 s. These controls do not change SPL response or spectrogram history.
 
 **1-up** through **6-up** select how many meters to show. Fast and Slow show live estimates every 20 ms while retaining their 125 ms and 1 s detector constants. Fast and Slow Max hold the highest live reading until reset. Click Max to clear just that meter, starting again with its next reading. Leq, dose, calibration, saved readings and report statistics use complete 100 ms blocks, so a brief live high can exceed the maximum in a report. The spectrogram uses its original 16,384-sample window and 80 ms hop. Actual latency also depends on the interface and display. See [timing measurements](PERFORMANCE.md).
 
