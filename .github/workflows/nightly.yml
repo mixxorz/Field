@@ -63,7 +63,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Field-${{ matrix.name }}
-          path: out/
+          path: |
+            out/Field-*.zip
+            out/Field-*.txt
+            out/Field-*.msi
           if-no-files-found: error
           retention-days: 7
   verify-mac:
@@ -89,3 +92,44 @@ jobs:
           uname -m
           QT_QPA_PLATFORM=offscreen out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver
           test -s Field-live.png
+  publish:
+    needs: [plan, build, verify-mac]
+    if: >-
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      github.repository == 'mixxorz/Field' && vars.FIELD_PUBLISH_NIGHTLIES == 'true' &&
+      needs.build.result == 'success' && needs.verify-mac.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: Field-*
+          path: packages
+      - name: Create dated prerelease only for a new revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PREVIOUS: ${{ needs.plan.outputs.prev }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          cmp packages/Field-{universal,windows}/Field-source.zip
+          cmp packages/Field-{universal,windows}/Field-version-"$VERSION".txt
+          test "$(cat "packages/Field-universal/Field-version-$VERSION.txt")" = "$GITHUB_SHA"
+          test "$(gh api repos/mixxorz/Field/commits/main --jq .sha)" = "$GITHUB_SHA"
+          {
+            echo "Field $VERSION built from $GITHUB_SHA"
+            echo 'Unsigned Windows x64 MSI and ad hoc signed Universal 2 Mac app. Keep sessions outside the installation. No signing key for in-app installation.'
+            if [[ -n "$PREVIOUS" ]]; then
+              git log --format='- %s (%h)' "$PREVIOUS..$GITHUB_SHA"
+            fi
+          } > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Field $TAG" --notes-file notes.md \
+            packages/Field-universal/Field-universal.zip packages/Field-windows/Field-x64.msi \
+            packages/Field-universal/Field-source.zip "packages/Field-universal/Field-version-$VERSION.txt"

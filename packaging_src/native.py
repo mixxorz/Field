@@ -129,6 +129,8 @@ def compliance():
     print("Included exact Field source:", sha)
     Path("out").mkdir(exist_ok=True)
     shutil.copy(archive, "out")
+    version = os.environ["VERSION"]
+    Path(f"out/Field-version-{version}.txt").write_text(sha + "\n", encoding="ascii")
 
 
 if __name__ == "__main__":

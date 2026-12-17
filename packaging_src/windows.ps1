@@ -6,8 +6,8 @@ if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
 function Build-Msi($Ver,$File) {
-    .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -o $File packaging_src/installer.wxs
-    if ($LASTEXITCODE) {throw 'WiX build'}
+    .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -d "Payload=$pwd\dist\Field" -o $File packaging_src/installer.wxs
+    if ($LASTEXITCODE -or (Get-Item $File).Length -lt 10MB) {throw "WiX build failed or empty installer"}
 }
 function Run-Installer($Action,$File) {
     $process = Start-Process msiexec.exe -ArgumentList @($Action,"`"$File`"",'/qn','/norestart','/l*v','installer.log') -PassThru -Wait

@@ -12,7 +12,7 @@
       </Component>
     </StandardDirectory>
     <Feature Id="Application" Title="Field" Level="1">
-      <Files Include="dist\Field\**" Directory="INSTALLDIR" />
+      <Files Include="$(Payload)\**" Directory="INSTALLDIR" />
       <ComponentRef Id="Menu" />
     </Feature>
   </Package>
