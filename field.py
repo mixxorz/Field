@@ -1331,7 +1331,7 @@ def main():
         icon = Path(__file__).resolve().parent / "icons" / "Field.ico"
         if getattr(__loader__, "archive", None):  # portable.py zipapp
             pixmap = QPixmap()
-            pixmap.loadFromData(__loader__.get_data(str(icon)), "ICO")
+            pixmap.loadFromData(__loader__.get_data("icons/Field.ico"), "ICO")
             app.setWindowIcon(QIcon(pixmap))
         else:
             app.setWindowIcon(QIcon(str(icon)))

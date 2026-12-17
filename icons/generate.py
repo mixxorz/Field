@@ -118,5 +118,23 @@ def generate():
     (ROOT / "Field.ico").write_bytes(table + images)
 
 
+def preview():
+    """Show the actual fallback artwork at 1:1 on light and dark surfaces."""
+    sheet = QImage(1152, 1392, QImage.Format_RGB32)
+    sheet.fill(QColor("#e8e9ee"))
+    p = QPainter(sheet)
+    p.drawImage(64, 0, raster(1024, True))
+    for col, bg in enumerate(("#fafafd", "#1b1c23")):
+        x = col * 576
+        p.fillRect(x, 1024, 576, 368, QColor(bg))
+        for y, mac in ((1120, True), (1296, False)):
+            for center, n in zip((124, 268, 380, 472), (128, 64, 32, 16)):
+                p.drawImage(x + center - n // 2, y - n // 2, raster(n, mac))
+    p.end()
+    if not sheet.save(str(ROOT / "Field-icon-preview.png")):
+        raise RuntimeError("Could not save icon preview")
+
+
 if __name__ == "__main__":
     generate()
+    preview()
