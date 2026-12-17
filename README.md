@@ -2,6 +2,12 @@
 
 A single-input desktop sound analyzer for macOS and Windows. This working build is for evaluation. It is not a certified instrument. Do not rely on it for hearing protection, legal limits, or compliance decisions. Demo uses synthetic data and never reads a microphone.
 
+## Live response
+
+For the quickest visual response choose **Graph settings → RTA window → Quick** and **Average → None**. At 48 kHz, Quick uses an 8,192-sample Hann window (171 ms) and Detailed, the default, uses 32,768 samples (683 ms). Detailed separates nearby bass tones better. Fast and Slow averaging smooth the RTA over 250 ms and 1.5 s. These controls do not change SPL response or spectrogram history.
+
+**1-up**, **2-up** and **3-up** select how many meters to show. Fast and Slow show live estimates every 20 ms while retaining their 125 ms and 1 s detector constants. Fast and Slow Max hold the highest live reading until reset. Click Max to clear just that meter, starting again with its next reading. Leq, dose, calibration, saved readings and report statistics use complete 100 ms blocks, so a brief live high can exceed the maximum in a report. The spectrogram uses its original 16,384-sample window and 80 ms hop. Actual latency also depends on the interface and display. See [timing measurements](PERFORMANCE.md).
+
 ## Nightly builds
 
 See [nightly downloads and setup](NIGHTLY.md) for the offline Windows x64 MSI and Universal 2 Mac app. Packaged builds offer **Updates** for release checks. In-app installation is disabled pending a trusted signing key. [CI](https://github.com/mixxorz/Field/actions/workflows/ci.yml) exercises the source on Windows, macOS and Linux.

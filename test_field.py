@@ -115,23 +115,38 @@ class Tests(unittest.TestCase):
             query_devices=lambda: devices,
             query_hostapis=lambda i: dict(name="Mock"),
             InputStream=Stream,
+            PortAudioError=OSError,
         )
         with patch.object(field, "sd", driver):
             w = field.Field()
             w.ch.setCurrentIndex(1)
             w.run.click()
             self.assertEqual(w.stream.args["channels"], 2)
+            self.assertEqual(w.stream.args["latency"], "low")
+            self.assertEqual(w.stream.args["blocksize"], 960)
+            w.run.click()
+
+            def reject_low(**args):
+                if "latency" in args:
+                    raise OSError("Host buffer constraint")
+                return Stream(**args)
+
+            with patch.object(driver, "InputStream", reject_low):
+                w.run.click()
+            self.assertNotIn("latency", w.stream.args)
             cb = w.stream.args["callback"]
-            for i in range(60):
+            for i in range(300):
                 cb(
-                    np.column_stack([np.zeros(4800), tone()]),
-                    4800,
+                    np.column_stack([np.zeros(960), tone()[:960]]),
+                    960,
                     SimpleNamespace(
-                        currentTime=1 + i / 10, inputBufferAdcTime=0.9 + i / 10
+                        currentTime=1 + i / 50, inputBufferAdcTime=0.98 + i / 50
                     ),
                     False,
                 )
-                w.poll()
+                if i % 5 == 4:
+                    w.poll()
+            self.assertEqual(w.engine.ticks, 60)
             self.assertIn("UNCALIBRATED", w.badge.text())
             self.assertAlmostEqual(w.engine.meters[0].value, -23.02, delta=0.1)
             with patch.object(

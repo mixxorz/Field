@@ -12,13 +12,17 @@ def decide(tags, day, sha):
     return current, previous, current not in tags and tags.get(previous) != sha
 
 
-def plan(tags, day, sha, event, ref, requested):
+def plan(tags, day, sha, event, ref, requested, test_release=False):
     # A manual build is a dry run unless pinned to the exact main commit.
+    if test_release and (event != "workflow_dispatch" or not requested):
+        raise ValueError("Test releases require manual dispatch with a main SHA")
     if event == "workflow_dispatch" and requested:
         if ref != "refs/heads/main" or requested != sha:
             raise ValueError("Publishing requires the full current main SHA")
     elif event != "schedule" or ref != "refs/heads/main":
         return decide({}, day, sha)
+    if test_release:
+        return f"test-{day}-{sha[:12]}", max(tags, default=""), True
     return decide(tags, day, sha)
 
 
@@ -42,6 +46,7 @@ if __name__ == "__main__":
         os.getenv("GITHUB_EVENT_NAME"),
         os.getenv("GITHUB_REF"),
         os.getenv("PUBLISH_SHA"),
+        os.getenv("TEST_RELEASE") == "true",
     )
     with open(os.environ["GITHUB_OUTPUT"], "a") as f:
         print(

@@ -42,8 +42,8 @@ else:
     assert w.index == 0
     w.ch.setCurrentIndex(1)
     w.run.click()
-    # The virtual sound card runs at memory speed. Check its first 10 blocks.
-    packets = [w.pending.get(timeout=2) for i in range(10)]
+    # The virtual sound card runs at memory speed. Check its first second.
+    packets = [w.pending.get(timeout=2) for i in range(w.rate // w.engine.packet)]
     w.run.click()
     for t, x, bad, seq in packets:
         print(

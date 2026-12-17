@@ -118,5 +118,6 @@ def raster(rows, centers, width, top, levels):
     right = np.minimum(left + 1, len(centers) - 1)
     frac = (positions - left).astype(np.float32)[None, :, None]
     return np.ascontiguousarray(
-        np.rint(rgb[:, left] * (1 - frac) + rgb[:, right] * frac), dtype=np.uint8
+        np.rint(rgb.take(left, axis=1) * (1 - frac) + rgb.take(right, axis=1) * frac),
+        dtype=np.uint8,
     )
