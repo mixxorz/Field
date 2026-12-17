@@ -115,14 +115,13 @@ class Engine:
         self.preview = {}
         self.over = False
         self.spectrogram = Spectrogram(rate)
-        # Aim for 320 ms, rounded up to a radix-2 FFT (16,384 samples at 48 kHz).
-        self.size = 2 ** int(np.ceil(np.log2(self.rate * 0.32)))
+        self.size = 1 << 14  # Fixed FFT 14 at every input rate.
         self.filled = 0
         self.buffer = np.zeros(self.size)
         self.hann = np.hanning(self.size)
         self.freq = np.fft.rfftfreq(self.size, 1 / self.rate)
         self.normalization = 2 / (self.size * np.sum(self.hann**2))
-        self.bands(12)
+        self.bands(24)
 
     def bands(self, b):
         self.resolution = b
@@ -201,8 +200,13 @@ class Engine:
     def spectrum(self, x, average, correction):
         self.spectrogram.feed(x, correction)
         n = len(x)
-        self.buffer[:-n] = self.buffer[n:]
-        self.buffer[-n:] = x
+        # A 100 ms recovery block can exceed the FFT at 176.4 or 192 kHz.
+        # Keep n intact for elapsed-time averaging and use only the newest FFT.
+        if n >= self.size:
+            self.buffer[:] = x[-self.size:]
+        else:
+            self.buffer[:-n] = self.buffer[n:]
+            self.buffer[-n:] = x
         self.filled += n
         if self.filled < self.size:
             return

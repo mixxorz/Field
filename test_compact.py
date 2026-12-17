@@ -31,6 +31,21 @@ class CompactTests(unittest.TestCase):
         app.processEvents()
         return w
 
+    def test_fresh_and_saved_rta(self):
+        w = self.open()
+        self.assertEqual(
+            (w.band.currentText(), w.avg.currentText(), w.engine.resolution),
+            ("1/24 oct", "Fast", 24),
+        )
+        w.band.setCurrentText("1/6 oct")
+        w.avg.setCurrentText("Slow")
+        w.close()
+        w = self.open()
+        self.assertEqual(
+            (w.band.currentText(), w.avg.currentText(), w.engine.resolution),
+            ("1/6 oct", "Slow", 6),
+        )
+
     def test_layouts_and_decimal(self):
         w = self.open()
         self.assertEqual(w.count.currentText(), "3-up")

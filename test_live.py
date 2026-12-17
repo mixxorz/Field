@@ -134,23 +134,19 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(rows[-1][1][0], rows[-1][1][1])
         self.assertAlmostEqual(rows[-1][1][0], w.engine.meters[1].maximum, places=5)
 
-    def test_balanced_window(self):
-        for rate, size in [
-            (32000, 16384),
-            (44100, 16384),
-            (48000, 16384),
-            (88200, 32768),
-            (96000, 32768),
-            (176400, 65536),
-            (192000, 65536),
-        ]:
+    def test_fixed_window(self):
+        for rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
             e = Engine(rate, None, [["A", "Fast", 1]])
-            self.assertEqual(e.size, size)
+            self.assertEqual(e.size, 16384)
             self.assertEqual(e.packet, rate // 50)
             self.assertEqual(e.spectrogram.hop, round(rate * 0.08))
             for i in range(6):
                 e.feed(tone(rate))
             self.assertEqual(e.ticks, 6)
+            self.assertEqual(
+                e.spectrogram.sequence, 1 + (6 * e.n - 16384) // e.spectrogram.hop
+            )
+            np.testing.assert_allclose(e.buffer, np.tile(tone(rate), 6)[-16384:])
             self.assertAlmostEqual(db(e.avg.sum()), -23.01, delta=0.06)
         w = field.Field(True)
         w.put("plot", {**w.opts, "RTA window": "Quick"})

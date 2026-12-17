@@ -410,9 +410,11 @@ class Field(QWidget):
         plots.setContentsMargins(0, 0, 0, 0)
         self.band = combo(
             ["1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct", "1 oct"],
-            self.get("band", 2),
+            self.get("band", 1),
         )
         self.avg = combo(["Fast", "Slow", "None"], self.get("avg", 0))
+        self.band.setAccessibleName("Banding")
+        self.avg.setAccessibleName("Averaging")
         self.rtaLine = section(plots)
         self.spectrumTitle = label("RTA  ", "#f1efec", 15)
         self.settingsBtn = button("Graph settings", self.graph)
