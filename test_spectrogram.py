@@ -236,6 +236,23 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(reopened.opts["History s"], 300)
         self.assertEqual(len(reopened.water.visible()[3]), 0)
 
+    def test_incremental_history_matches_full_render(self):
+        w = self.openPlot()
+        w.resize(960, 540)
+        plot = w.water
+        for frames in (16, 1, 2, 50, 1, 4):
+            for _ in range(frames):
+                w.engine.feed(w.synthetic())
+            w.display()
+            incremental = plot.grab().toImage()
+            plot.cacheKey = None
+            self.assertEqual(incremental, plot.grab().toImage())
+        for offset in (10, 8, 0):
+            w.seek.setValue(offset)
+            incremental = plot.grab().toImage()
+            plot.cacheKey = None
+            self.assertEqual(incremental, plot.grab().toImage())
+
     def test_history_pixels_and_age(self):
         w = self.openPlot()
         plot = w.water

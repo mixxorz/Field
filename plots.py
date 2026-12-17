@@ -15,6 +15,7 @@ class Plot(QWidget):
         super().__init__()
         self.host = host
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setMinimumHeight(96)
         self.setCursor(Qt.CrossCursor)
 
@@ -139,11 +140,15 @@ class Plot(QWidget):
             v = db(e.avg) + cal
             if o["Style"] == "Bars":
                 edges = np.r_[0, (x[1:] + x[:-1]) / 2, w]
-                for l, r, j in zip(edges, edges[1:], y(v)):
-                    p.fillRect(
-                        QRectF(l, j, max(1, r - l - 1), max(0, h - j)),
-                        QColor(orange),
-                    )
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(orange))
+                bars = [
+                    QRectF(l, j, max(1, r - l - 1), h - j)
+                    for l, r, j in zip(edges, edges[1:], y(v))
+                    if j < h
+                ]
+                if bars:
+                    p.drawRects(bars)
             else:
                 trace(f, v, orange, o["Width"])
         p.restore()
@@ -315,6 +320,7 @@ class HistoryPlot(QWidget):
     def __init__(self, host):
         super().__init__()
         self.host = host
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setMinimumHeight(106)
         self.setMouseTracking(True)
         self.setCursor(Qt.CrossCursor)
@@ -455,16 +461,8 @@ class HistoryPlot(QWidget):
             p.drawLine(QPointF(x, y), QPointF(u, v))
 
         if len(rows):
-            key = (
-                spec,
-                spec.ppo,
-                seq,
-                len(rows),
-                area.width(),
-                area.height(),
-                levels,
-                seconds,
-            )
+            geometry = (spec, spec.ppo, area.width(), area.height(), levels, seconds)
+            key = geometry, seq, len(rows)
             # Map age from the newest frame, even while the buffer fills.
             pixels_per_hop = HOP_MS * area.height() / (1000 * seconds)
             compressed = pixels_per_hop < 1
@@ -482,14 +480,30 @@ class HistoryPlot(QWidget):
                         rows = np.stack([g.max(axis=0) for g in groups[::-1]])
                     else:
                         rows = np.maximum.reduceat(rows[::-1], starts, axis=0)[::-1]
-                rgb = raster(rows, spec.centers, int(area.width()), top, levels)
+                # Uncompressed frames have a 1:1 image row. Reuse only their
+                # exact overlap. Compressed peak groups shift with the endpoint.
+                prior = self.cacheKey
+                advance = seq - prior[1] if prior else 0
+                if (
+                    not compressed
+                    and advance > 0
+                    and prior[0] == geometry
+                    and 0 < len(rows) - advance <= prior[2]
+                ):
+                    tail = raster(
+                        rows[-advance:], spec.centers, int(area.width()), top, levels
+                    )
+                    rgb = np.concatenate((self.rgb[-(len(rows) - advance) :], tail))
+                else:
+                    rgb = raster(rows, spec.centers, int(area.width()), top, levels)
+                self.rgb = rgb if not compressed else None
                 self.image = QImage(
                     rgb.data,
                     rgb.shape[1],
                     len(rows),
                     rgb.strides[0],
                     QImage.Format_RGB888,
-                ).copy()
+                ).convertToFormat(QImage.Format_RGB32)
                 self.cacheKey = key
             step = 1 if compressed else pixels_per_hop
             height = self.image.height() * step
