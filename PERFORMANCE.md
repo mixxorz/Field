@@ -17,3 +17,15 @@ The harness clicks Start in a 1320 × 900 split view with three meters. A paced 
 * With Fast averaging, the p95 time from packet end to processing completion was 6.4 ms with 4 s history and 10.7 ms with 300 s. Per-packet analysis p95 was 1.57 and 1.49 ms respectively. Spectrogram paint p95 increased from 6.91 to 20.41 ms. The spectrogram still uses its own 16,384-sample FFT and 80 ms hop.
 * RTA averaging uses elapsed sample time. Fast and Slow meter previews start from the last committed filter state and never advance logging or Leq. The 100 ms overload recovery decision remains intact.
 * The producer models no device buffering or output path. Host settings are requests, not guarantees. Verify with a physical loopback and high-speed camera on the target Mac and Windows systems. Check for input overflows under CPU load and at high sample rates, and compare the same audio with logging on and off.
+
+### Compare CPU across views
+
+Run `python profile_views.py` on an otherwise idle desktop, or set
+`QT_QPA_PLATFORM=offscreen` for a separate headless comparison. Use the same
+script, platform plugin and dependencies on both revisions. The harness runs
+Field with synthetic input, including prefilled 300-second history, demo and
+logging cases. Each sample measures process CPU time divided by wall time over
+2.4 seconds after warm-up. As in Activity Monitor, 100% means one logical core.
+This excludes WindowServer and cannot measure physical input latency. Compare
+fresh paints per second and analysis ticks alongside CPU. Repeat short samples
+before drawing conclusions about small differences.
