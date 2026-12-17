@@ -1325,6 +1325,16 @@ class Field(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    # Leave the packaged Mac Dock icon to AppKit and its asset catalog.
+    use_qt_icon = sys.platform != "darwin" or not getattr(sys, "frozen", False)
+    if use_qt_icon:
+        icon = Path(__file__).resolve().parent / "icons" / "Field.ico"
+        if getattr(__loader__, "archive", None):  # portable.py zipapp
+            pixmap = QPixmap()
+            pixmap.loadFromData(__loader__.get_data("icons/Field.ico"), "ICO")
+            app.setWindowIcon(QIcon(pixmap))
+        else:
+            app.setWindowIcon(QIcon(str(icon)))
     smoke = "--smoke" in sys.argv
     if smoke:
         import tempfile
@@ -1343,6 +1353,8 @@ def main():
 
         def verify():
             try:
+                if use_qt_icon:
+                    assert not w.windowIcon().pixmap(32).isNull(), "Missing Field icon"
                 if sys.platform == "win32" and app.platformName() == "windows":
                     if not all(w.fontMetrics().inFont(ch) for ch in "Field 0123456789"):
                         raise RuntimeError("Windows UI font cannot render meter labels")
