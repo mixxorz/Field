@@ -4,7 +4,7 @@ A single-input desktop sound analyzer for macOS and Windows. This working build 
 
 ## Nightly builds
 
-See [nightly downloads and setup](NIGHTLY.md) for Windows x64 and macOS. [CI](https://github.com/mixxorz/Field/actions/workflows/ci.yml) exercises the source on Windows, macOS and Linux.
+See [nightly downloads and setup](NIGHTLY.md) for the offline Windows x64 MSI and Universal 2 Mac app. Packaged builds offer **Updates** for release checks. In-app installation is disabled pending a trusted signing key. [CI](https://github.com/mixxorz/Field/actions/workflows/ci.yml) exercises the source on Windows, macOS and Linux.
 
 ## License
 

@@ -1,6 +1,6 @@
 # Building Field 0.7 locally
 
-The Python source and optional Field.pyz run with the dependencies in requirements.txt. The package contains no macOS or Windows executable. Host builds need CPython 3.12 with pip and venv. Native checks need an interactive desktop, or an offscreen Qt plugin for headless smoke checks. Use a new working folder to avoid replacing prior build outputs.
+The Python source and optional Field.pyz run with the dependencies in requirements.txt. These instructions build for one host architecture. For the Universal 2 and MSI workflow see NIGHTLY.md. Host builds need CPython 3.12 with pip and venv. Native checks need an interactive desktop, or an offscreen Qt plugin for headless smoke checks. Use a new working folder to avoid replacing prior build outputs.
 
 ## Windows 10/11 x64
 

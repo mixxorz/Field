@@ -15,6 +15,7 @@ try:
 except (ImportError, OSError):
     sd = None
 
+from update_ui import SoftwareUpdates
 from controls import STYLE, Selector, IntegerInput, DecimalInput
 
 
@@ -241,6 +242,10 @@ class Field(QWidget):
         self.count = combo(["1 meter", "2 meters", "3 meters"], self.get("count", 2))
         self.run = button("Start", self.toggle, "primary")
         self.status = label("STOPPED", "#aaaeb6", 12)
+        self.updateButton = button("Updates")
+        self.updateButton.setAccessibleName("Check for Updates")
+        self.updater = SoftwareUpdates(self)
+        self.updateButton.clicked.connect(self.updater.open_panel)
         top = row(
             layout,
             Mark(),
@@ -252,6 +257,7 @@ class Field(QWidget):
             self.note,
             self.record,
             button("Reports", self.reports),
+            self.updateButton,
         )
         top.setSpacing(10)
         self.device = combo([])
@@ -1302,6 +1308,8 @@ def main():
                 if sys.platform == "win32" and app.platformName() == "windows":
                     if not all(w.fontMetrics().inFont(ch) for ch in "Field 0123456789"):
                         raise RuntimeError("Windows UI font cannot render meter labels")
+                if getattr(sys, "frozen", False) and "--require-updater" in sys.argv:
+                    assert w.updater.meta["version"] and w.updater.channel == "nightly"
                 assert w.engine.ticks >= 10 and w.engine.avg is not None
                 if "--require-driver" in sys.argv:
                     assert sd is not None, "PortAudio was not bundled"

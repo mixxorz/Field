@@ -1,0 +1,19 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Field" Manufacturer="Field" Version="$(Version)" UpgradeCode="3F6C4EFA-4AF2-43CD-8A49-0FD0D5584328" Scope="perUser" InstallerVersion="500" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer Field version is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs"><Directory Id="INSTALLDIR" Name="Field" ComponentGuidGenerationSeed="02B04F8E-75F1-42C9-85A2-CF41EBCA79EF" /></Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Menu" Guid="18A84671-E17C-4388-9232-4270C31A780B">
+        <Shortcut Id="LaunchField" Name="Field" Target="[INSTALLDIR]Field.exe" WorkingDirectory="INSTALLDIR" />
+        <RegistryValue Root="HKCU" Key="Software\Field\Installer" Name="Version" Type="string" Value="$(Version)" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Application" Title="Field" Level="1">
+      <Files Include="$(Payload)\**" Directory="INSTALLDIR" />
+      <ComponentRef Id="Menu" />
+    </Feature>
+  </Package>
+</Wix>
