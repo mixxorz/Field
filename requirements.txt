@@ -3,3 +3,4 @@ PySide6_Essentials==6.12.1
 scipy==1.18.1
 sounddevice==0.5.6
 PyNaCl==1.6.2
+certifi==2026.11.20

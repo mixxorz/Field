@@ -98,6 +98,7 @@ def compliance():
         "shiboken6",
         "sounddevice",
         "PyNaCl",
+        "certifi",
         "pyinstaller",
     ):
         dist = md.distribution(pkg)
@@ -119,6 +120,7 @@ def compliance():
                 commit=sha,
                 version=os.environ["VERSION"],
                 channel="nightly",
+                tag=os.environ["RELEASE_TAG"],
                 python=platform.python_version(),
                 packages=names,
             )

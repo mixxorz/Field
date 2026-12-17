@@ -39,6 +39,7 @@ jobs:
             lock: macosx_14_0_arm64
     runs-on: ${{ matrix.runner }}
     env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
