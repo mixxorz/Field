@@ -46,7 +46,7 @@ jobs:
           - runner: windows-2025
             name: windows
             lock: win_amd64
-          - runner: macos-15
+          - runner: macos-26
             name: universal
             lock: macosx_14_0_arm64
     runs-on: ${{ matrix.runner }}
@@ -62,9 +62,7 @@ jobs:
           python-version: '3.12'
       - if: runner.os == 'macOS'
         run: |
-          xcodes=(/Applications/Xcode_26*.app)
-          test -d "${xcodes[${#xcodes[@]}-1]}"
-          echo "DEVELOPER_DIR=${xcodes[${#xcodes[@]}-1]}/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
           curl -fsSL https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg -o /tmp/python.pkg
           echo "8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4  /tmp/python.pkg" | shasum -a 256 -c -
           sudo installer -pkg /tmp/python.pkg -target /
