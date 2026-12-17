@@ -109,14 +109,24 @@ class Engine:
         self.ticks = 0
         self.clipped = False
         self.calhistory = deque(maxlen=50)
-        self.size = 2 ** int(np.ceil(np.log2(rate * 0.64)))
+        self.packet = self.n // 5
+        self.pending = np.empty(0)
+        self.preview = {}
+        self.over = False
+        self.spectrogram = Spectrogram(rate)
+        self.set_window(False)
+
+    def set_window(self, quick):
+        self.size = 2 ** int(np.ceil(np.log2(self.rate * (0.16 if quick else 0.64))))
+        self.filled = 0
         self.buffer = np.zeros(self.size)
         self.hann = np.hanning(self.size)
-        self.freq = np.fft.rfftfreq(self.size, 1 / rate)
-        self.spectrogram = Spectrogram(rate)
-        self.bands(12)
+        self.freq = np.fft.rfftfreq(self.size, 1 / self.rate)
+        self.normalization = 2 / (self.size * np.sum(self.hann**2))
+        self.bands(getattr(self, "resolution", 12))
 
     def bands(self, b):
+        self.resolution = b
         self.centers = 1000 * 2 ** (
             np.arange(
                 np.ceil(b * np.log2(0.02)),
@@ -128,10 +138,40 @@ class Engine:
         self.bounds = edges * self.size / self.rate + 0.5
         self.avg = None
 
-    def feed(self, x, average="Fast", correction=None):
+    def packetize(self, x, average, correction):
+        """Return one complete measurement block and its unprocessed FFT tail."""
+        x = np.asarray(x, dtype=float)
+        if x.shape != (self.packet,) or not np.isfinite(x).all() or np.max(abs(x)) > 16:
+            raise ValueError("Invalid audio packet")
+        self.pending = np.concatenate((self.pending, x))
+        if len(self.pending) == self.n:
+            block, self.pending = self.pending, np.empty(0)
+            return block, block if self.over else x
+        # Wait for the full recovery block before deciding whether to reset.
+        if not self.over:
+            self.spectrum(x, average, correction)
+            self.preview.clear()
+            for meter in self.meters:
+                key = meter.curve, meter.mode
+                if meter.mode not in self.weights or key in self.preview:
+                    continue
+                # Project from the last committed state. Never mutate the SOS
+                # delays, detector, maxima, dose, calibration or log mid-block.
+                y = self.pending
+                if meter.curve != "Z":
+                    y, _ = sosfilt(self.sos[meter.curve], y, zi=self.state[meter.curve])
+                decay, weights = self.weights[meter.mode]
+                v = self.detector.get(key, 0) * decay ** (len(y) / self.n)
+                self.preview[key] = db(v + np.sum(y * y * weights[-len(y) :])) + (
+                    self.offset or 0
+                )
+        return None
+
+    def feed(self, x, average="Fast", correction=None, *, tail=None):
         x = np.asarray(x, dtype=float)
         if x.shape != (self.n,) or not np.all(np.isfinite(x)) or np.max(abs(x)) > 16:
             raise ValueError("Invalid audio block")
+        self.preview.clear()
         self.over = bool(np.max(abs(x)) >= 0.999)
         self.clipped |= self.over
         for c in "ZAC":
@@ -151,16 +191,17 @@ class Engine:
         self.ticks += 1
         for m in self.meters:
             m.update(self)
+        self.spectrum(x if tail is None else tail, average, correction)
+
+    def spectrum(self, x, average, correction):
         self.spectrogram.feed(x, correction)
-        self.buffer[: -self.n] = self.buffer[self.n :]
-        self.buffer[-self.n :] = x
-        if self.ticks * self.n < self.size:
+        n = len(x)
+        self.buffer[:-n] = self.buffer[n:]
+        self.buffer[-n:] = x
+        self.filled += n
+        if self.filled < self.size:
             return
-        power = (
-            abs(np.fft.rfft(self.hann * self.buffer)) ** 2
-            * 2
-            / (self.size * np.sum(self.hann**2))
-        )
+        power = abs(np.fft.rfft(self.hann * self.buffer)) ** 2 * self.normalization
         if correction is not None:
             power *= 10 ** (np.interp(self.freq, *correction) / 10)
         bands = np.maximum(
@@ -171,7 +212,9 @@ class Engine:
                 )
             ),
         )
-        k = {"None": 0, "Fast": np.exp(-0.1 / 0.25), "Slow": np.exp(-0.1 / 1.5)}[
-            average
-        ]
+        k = (
+            0
+            if average == "None"
+            else np.exp(-n / (self.rate * {"Fast": 0.25, "Slow": 1.5}[average]))
+        )
         self.avg = bands if self.avg is None else k * self.avg + (1 - k) * bands

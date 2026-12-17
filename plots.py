@@ -469,7 +469,13 @@ class HistoryPlot(QWidget):
                     # and do not stretch a partial buffer over the entire plot.
                     bins = self.row_bins(len(rows), area.height(), seconds)
                     starts = np.r_[0, np.flatnonzero(np.diff(bins)) + 1]
-                    rows = np.maximum.reduceat(rows[::-1], starts, axis=0)[::-1]
+                    # Reduce contiguous row slices rather than walking each
+                    # frequency column with a full-row stride.
+                    if len(starts) * 2 < len(rows):
+                        groups = np.split(rows[::-1], starts[1:])
+                        rows = np.stack([g.max(axis=0) for g in groups[::-1]])
+                    else:
+                        rows = np.maximum.reduceat(rows[::-1], starts, axis=0)[::-1]
                 rgb = raster(rows, spec.centers, int(area.width()), top, levels)
                 self.image = QImage(
                     rgb.data,

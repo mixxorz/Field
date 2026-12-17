@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import unittest
+from unittest.mock import patch
+import numpy as np
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QDialogButtonBox, QComboBox
+from test_field import app, tmp, tone
+from pathlib import Path
+import field
+from engine import Engine, db
+from reports import read
+
+
+class LiveTests(unittest.TestCase):
+    def test_packets_match_full_blocks(self):
+        specs = [
+            [c, mode, 15] for c in "ACZ" for mode in ("Slow", "Fast", "Peak", "Leq")
+        ]
+        specs += [["A", "NIOSH", 1], ["A", "OSHA PEL", 1], ["C", "Leq", 60]]
+        rng = np.random.default_rng(31)
+        for rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
+            full, live = (Engine(rate, 117.25, specs) for _ in range(2))
+            correction = np.array([[20, 20000], [1, -2]])
+            for i in range(10):
+                x = rng.normal(0, 0.05, full.n)
+                full.feed(x, "None", correction)
+                for packet in np.split(x, 5):
+                    result = live.packetize(packet, "None", correction)
+                    if result is None:
+                        self.assertEqual(live.ticks, i)
+                        self.assertEqual(len(live.preview), 6)
+                        continue
+                    block, tail = result
+                    live.feed(block, "None", correction, tail=tail)
+                self.assertEqual(live.level, full.level)
+                self.assertEqual(live.calhistory, full.calhistory)
+                for m, n in zip(full.meters, live.meters):
+                    self.assertEqual(
+                        (m.value, m.maximum, m.window.total),
+                        (n.value, n.maximum, n.window.total),
+                    )
+            np.testing.assert_array_equal(full.avg, live.avg)
+            np.testing.assert_array_equal(
+                full.spectrogram.frames, live.spectrogram.frames
+            )
+
+    def test_preview_response(self):
+        e = Engine(48000, 120, [["Z", "Fast", 1], ["Z", "Slow", 1]])
+        for i in range(1, 5):
+            self.assertIsNone(e.packetize(np.full(e.packet, 0.1), "Fast", None))
+            for mode, tau in [("Fast", 0.125), ("Slow", 1)]:
+                self.assertAlmostEqual(
+                    e.preview["Z", mode], 120 + db(0.01 * (1 - np.exp(-i * 0.02 / tau)))
+                )
+            self.assertFalse(e.detector)
+            self.assertEqual(e.ticks, 0)
+        with self.assertRaises(ValueError):
+            e.packetize(np.full(e.packet, np.nan), "Fast", None)
+
+    def test_recording_layout_gap_and_overload(self):
+        w = field.Field(True)
+        self.addCleanup(w.close)
+        for i in range(3):
+            w.count.setCurrentIndex(i)
+            self.assertEqual(w.count.currentText(), f"{i+1}-up")
+            self.assertEqual(len(w.engine.meters), i + 1)
+        path = Path(tmp.name) / "packet-log.field"
+        w.begin(str(path), "Test", "", "", 80)
+        self.assertFalse(w.count.isEnabled())
+        t = w.logStart
+
+        def send(x):
+            nonlocal t
+            for part in np.split(x, len(x) // w.engine.packet):
+                t += 0.02
+                w.consume(t, part)
+
+        send(tone())
+        send(tone()[:960])
+        w.gap(t, "Fixture gap")
+        send(tone(a=1))
+        send(tone())
+        w.endlog()
+        self.assertTrue(w.count.isEnabled())
+        rows = read(path)[1]
+        self.assertEqual([r[3] for r in rows if not r[-1]], [False, True, False])
+        self.assertEqual(sum("GAP" in r[-1] for r in rows), 2)
+        self.assertEqual(len(w.engine.calhistory), 1)
+        self.assertAlmostEqual(rows[-1][0] - w.logStart, 0.32, places=5)
+
+    def test_quick_settings(self):
+        w = field.Field(True)
+        self.addCleanup(w.close)
+        old = w.engine.size
+        history = w.engine.spectrogram
+
+        def select():
+            d = app.activeModalWidget()
+            ctrl = next(
+                c
+                for c in d.findChildren(QComboBox)
+                if c.accessibleName() == "RTA window"
+            )
+            ctrl.setCurrentText("Quick")
+            d.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+
+        QTimer.singleShot(0, select)
+        w.settingsBtn.click()
+        self.assertEqual(w.engine.size, old // 4)
+        self.assertIs(history, w.engine.spectrogram)
+        self.assertEqual(w.get("plot", {})["RTA window"], "Quick")
+        w.opts["RTA window"] = "Detailed"
+        w.put("plot", w.opts)

@@ -51,6 +51,7 @@ def populate(bar, *widgets):
 
 
 defaults = {
+    "RTA window": ["Detailed", "Quick"],
     "Axis": ["Log", "Third octave", "Linear"],
     "Style": ["Bars", "Line"],
     "Scale": ["Calibrated", "Digital"],
@@ -114,7 +115,13 @@ def form(host, name, fields):
         else:
             control = QLineEdit(v)
             control.setMaxLength(48)
-        if k == "History s":
+        if k == "RTA window":
+            control.setAccessibleName("RTA window")
+            layout.addRow(k, control)
+            layout.addRow(
+                QLabel("Quick responds sooner. Detailed separates nearby low tones.")
+            )
+        elif k == "History s":
             # Keep the original settings key for existing profiles.
             layout.addRow(label("Spectrogram", "#f0eee9", 15))
             control.setSuffix(" s")
@@ -239,7 +246,9 @@ class Field(QWidget):
         self.mode.setExpanding(False)
         for name in ("Split", "RTA", "Spectrogram", "Meters"):
             self.mode.addTab(name)
-        self.count = combo(["1 meter", "2 meters", "3 meters"], self.get("count", 2))
+        self.count = combo(["1-up", "2-up", "3-up"], self.get("count", 2))
+        self.count.setAccessibleName("SPL meter layout")
+        self.count.setToolTip("SPL meter layout")
         self.run = button("Start", self.toggle, "primary")
         self.status = label("STOPPED", "#aaaeb6", 12)
         self.updateButton = button("Updates")
@@ -524,11 +533,7 @@ class Field(QWidget):
             else (self.tempOffset if self.volatile else self.get(self.calkey, None))
         )
         self.badge.setText(self.caltext())
-        self.engine = Engine(
-            self.rate, self.offset, self.specs[: self.count.currentIndex() + 1]
-        )
-        self.configureHistory()
-        self.reband()
+        self.newEngine()
         self.view()
         self.display()
 
@@ -726,7 +731,7 @@ class Field(QWidget):
             self.stop()
             return
         self.reset()
-        self.pending = queue.Queue(32)
+        self.pending = queue.Queue(160)  # retain 3.2 seconds across UI stalls
         self.sequence = 0
         self.expected = 0
         self.dropped = False
@@ -786,14 +791,19 @@ class Field(QWidget):
                         raise RuntimeError(
                             "Unsupported channel layout. Check interface settings."
                         )
-                self.stream = sd.InputStream(
+                settings = dict(
                     device=self.index,
                     samplerate=self.rate,
                     channels=count,
-                    blocksize=self.engine.n,
+                    blocksize=self.engine.packet,
                     dtype="float32",
                     callback=callback,
                 )
+                try:
+                    self.stream = sd.InputStream(latency="low", **settings)
+                except sd.PortAudioError:
+                    # Some hosts reject a low-latency request at this rate.
+                    self.stream = sd.InputStream(**settings)
                 self.stream.start()
             except Exception as err:
                 self.stop()
@@ -801,12 +811,12 @@ class Field(QWidget):
                 return
         self.status.setText("DEMO" if self.index == None else "LIVE")
         self.run.setText("Stop")
-        self.timer.start(40)
+        self.timer.start(20 if self.index is None else 10)
 
-    def synthetic(self):
-        n = self.engine.n
-        t = (np.arange(n) + self.t * n) / self.rate
-        self.t += 1
+    def synthetic(self, n=None):
+        n = n or self.engine.n
+        t = (np.arange(n) + self.t) / self.rate
+        self.t += n
         # Continuous 125 Hz and 1 kHz references with a logarithmic upward sweep.
         u = t % 4
         k = np.log(8000 / 250) / 4
@@ -823,11 +833,18 @@ class Field(QWidget):
         try:
             now = time.time()
             if self.index == None:
-                for _ in range(min(20, int((now - self.origin) * 10) - self.t)):
-                    x = self.synthetic()
-                    self.consume(self.origin + self.t / 10, x)
+                n = self.engine.packet
+                count = min(100, int((now - self.origin) * self.rate - self.t) // n)
+                if count <= 0:
+                    return
+                for _ in range(count):
+                    x = self.synthetic(n)
+                    self.consume(self.origin + self.t / self.rate, x)
             else:
-                for _ in range(self.pending.qsize()):
+                count = self.pending.qsize()
+                if not count and time.monotonic() - self.arrived <= 2:
+                    return
+                for _ in range(count):
                     t, x, bad, seq = self.pending.get_nowait()
                     self.dropped = seq != self.expected + 1
                     self.expected = seq
@@ -835,7 +852,10 @@ class Field(QWidget):
                         bad
                         or self.dropped
                         or self.last_adc is not None
-                        and (t - self.last_adc > 0.159 or t <= self.last_adc)
+                        and (
+                            t - self.last_adc > len(x) / self.rate + 0.059
+                            or t <= self.last_adc
+                        )
                     ):
                         if self.last_adc is not None and t <= self.last_adc:
                             raise ValueError(
@@ -864,19 +884,31 @@ class Field(QWidget):
         if self.log:
             self.log.event(max(self.last, t - 0.001), "GAP · " + reason)
         self.seek.setValue(0)
+        self.newEngine()
+
+    def newEngine(self):
         self.engine = Engine(
             self.rate, self.offset, self.specs[: self.count.currentIndex() + 1]
         )
+        if self.opts["RTA window"] == "Quick":
+            self.engine.set_window(True)
         self.configureHistory()
         self.reband()
 
     def consume(self, t, x):
-        if getattr(self.engine, "over", False) and np.max(np.abs(x)) < 0.999:
+        average = self.avg.currentText()
+        tail = None
+        if len(x) != self.engine.n:
+            packet = self.engine.packetize(x, average, self.correction)
+            if packet is None:
+                return
+            x, tail = packet
+        if self.engine.over and np.max(np.abs(x)) < 0.999:
             latch = self.engine.clipped
             self.gap(t, "Overload recovery")
             self.engine.clipped = latch
         self.last = t
-        self.engine.feed(x, self.avg.currentText(), self.correction)
+        self.engine.feed(x, average, self.correction, tail=tail)
         if self.log and t >= self.logStart:
             self.log.add(t, self.engine)
 
@@ -893,7 +925,7 @@ class Field(QWidget):
         self.overload.setText("Clip · Clear")
         self.overload.setStyleSheet("color:#ff5c5c" if e.clipped else "")
         for m, (_, cfg, mx, num, fill, detail) in zip(e.meters, self.cards):
-            v = m.value
+            v = e.preview.get((m.curve, m.mode), m.value)
             u = self.units(m)
             dose = u == "%"
             num.setText(
@@ -960,7 +992,10 @@ class Field(QWidget):
             + f"{e.ticks//36000:02}:{e.ticks//600%60:02}:{e.ticks//10%60:02}"
         )
         self.rta.update()
-        self.water.update()
+        if (
+            frames != prior or self.water.cacheKey is None
+        ) and self.water.frozen is None:
+            self.water.update()
 
     def graph(self):
         fields = {
@@ -973,6 +1008,9 @@ class Field(QWidget):
         }
         opts = form(self, "Graph settings", fields)
         if opts:
+            if opts["RTA window"] != self.opts["RTA window"]:
+                self.engine.set_window(opts["RTA window"] == "Quick")
+                self.capture.setEnabled(False)
             self.opts.update(opts)
             self.put("plot", self.opts)
             self.water.update()
