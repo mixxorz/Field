@@ -4,6 +4,10 @@ on:
     - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
+      test_release:
+        description: 'Publish a separate test prerelease (requires publish_sha on main).'
+        type: boolean
+        default: false
       publish_sha:
         description: 'Leave empty for a test build. Enter the full main SHA to publish a dated prerelease.'
         type: string
@@ -29,6 +33,7 @@ jobs:
       - id: meta
         env:
           PUBLISH_SHA: ${{ inputs.publish_sha }}
+          TEST_RELEASE: ${{ inputs.test_release }}
         run: python3 packaging_src/plan.py
   build:
     needs: plan
@@ -157,6 +162,9 @@ jobs:
           fi
           {
             echo "Field $VERSION built from $GITHUB_SHA"
+            if [[ "$TAG" == test-* ]]; then
+              echo 'Manual test build. This is separate from the scheduled nightly channel.'
+            fi
             echo 'Unsigned Windows x64 MSI and ad hoc signed Universal 2 Mac app. Keep sessions outside the installation. No signing key for in-app installation.'
             echo 'Manual installation only. Windows x64 users should open Field-x64.msi. On Intel or Apple silicon Macs running macOS 14+, extract Field-universal.zip.'
             echo "Field-source.zip includes complete Field and Open Sound Meter derivative source under GPLv3 or later. Field-Qt-source.zip contains matching Qt and PySide source. [Licenses and replacement instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/legal/README.md)."

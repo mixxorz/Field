@@ -28,3 +28,21 @@ class PlannerTests(unittest.TestCase):
         for ref, requested in [(BRANCH, SHA), (MAIN, SHA[:7]), (MAIN, "b" * 40)]:
             with self.assertRaises(ValueError):
                 plan({}, DAY, SHA, "workflow_dispatch", ref, requested)
+
+    def test_manual_test_release_is_distinct_and_pinned(self):
+        tags = {"nightly-" + DAY: "original"}
+        dispatch = "workflow_dispatch"
+        self.assertEqual(
+            plan(tags, DAY, SHA, dispatch, MAIN, SHA, True),
+            ("test-2026-12-17-aaaaaaaaaaaa", "nightly-" + DAY, True),
+        )
+        for event, ref, requested in [
+            ("schedule", MAIN, SHA),
+            (dispatch, MAIN, ""),
+            (dispatch, MAIN, SHA[:12]),
+            (dispatch, BRANCH, SHA),
+        ]:
+            with self.assertRaises(ValueError):
+                plan(tags, DAY, SHA, event, ref, requested, True)
+        with self.assertRaises(ValueError):
+            plan(tags, DAY, SHA, "schedule", MAIN, "")
