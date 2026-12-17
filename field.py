@@ -6,7 +6,7 @@ from PySide6.QtWidgets import *
 from PySide6.QtCore import *
 from PySide6.QtGui import *
 from engine import Engine, Meter, db
-from reports import Report, Log, title, colors, stamp
+from reports import Report, Log, title, colors, stamp, finalize
 from plots import Plot, HistoryPlot, orange
 from spectrogram import DEFAULT_LEVELS, MAX_HISTORY
 
@@ -329,8 +329,17 @@ class Field(QWidget):
         self.menuButton.setAccessibleName("Main menu")
         self.menuButton.setToolTip("Main menu")
         menu = QMenu(self.menuButton)
+        self.reportAction = menu.addAction("Reports")
+        self.reportAction.triggered.connect(self.reports)
+        self.alarmAction = menu.addAction("Recording alarm…")
+        self.alarmAction.triggered.connect(self.configureAlarm)
+        menu.addSeparator()
         self.updateAction = menu.addAction("Check for Updates")
         self.updateAction.triggered.connect(self.updater.open_panel)
+        menu.addSeparator()
+        self.closeAction = menu.addAction("Close")
+        self.closeAction.setMenuRole(QAction.NoRole)
+        self.closeAction.triggered.connect(self.close)
         self.menuButton.setMenu(menu)
         top = row(
             layout,
@@ -342,7 +351,6 @@ class Field(QWidget):
             self.run,
             self.note,
             self.record,
-            button("Reports", self.reports),
             self.menuButton,
         )
         top.setSpacing(5)
@@ -859,14 +867,14 @@ class Field(QWidget):
         self.reset()
 
     def stop(self):
-        if self.log:
-            self.endlog()
         self.timer.stop()
         if self.stream:
             self.stream.close()
             self.stream = None
         self.run.setText("Start")
         self.status.setText("STOPPED")
+        if self.log:
+            self.endlog()
 
     def toggle(self):
         if self.timer.isActive():
@@ -1184,39 +1192,50 @@ class Field(QWidget):
         self.water.update()
         self.rta.update()
 
+    def sessionsFolder(self):
+        return (
+            Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))
+            / "Field Sessions"
+        )
+
+    def configureAlarm(self):
+        if self.log:
+            return
+        limit, accepted = QInputDialog.getInt(
+            self,
+            "Recording alarm",
+            "Shared limit in dB SPL (0 = off)\nOnly calibrated recordings use this alarm.",
+            self.get("alarm", 0),
+            0,
+            160,
+        )
+        if accepted:
+            self.put("alarm", limit)
+
     def startlog(self):
         if self.log:
             return self.endlog()
         if not self.timer.isActive():
-            return self.warn("Start the input before recording.")
-        opts = form(
-            self,
-            "New session",
-            {
-                "Event": "Sound check",
-                "Venue": "",
-                "Operator": "",
-                "Alarm dB SPL (0 = off)": (0, 0, 160),
-            },
-        )
-        if not opts:
-            return
-        path = QFileDialog.getSaveFileName(
-            self,
-            "New session file",
-            time.strftime("Field-%Y%m%d-%H%M%S.field"),
-            "Field (*.field)",
-        )[0]
-        if not path:
-            return
-        if not path.lower().endswith(".field"):
-            path += ".field"
+            self.toggle()
+            if not self.timer.isActive():
+                return
         try:
-            self.begin(path, *opts.values())
+            folder = self.sessionsFolder()
+            folder.mkdir(parents=True, exist_ok=True)
+            name = time.strftime("Field-%Y%m%d-%H%M%S")
+            attempt = 0
+            while True:
+                suffix = f"-{attempt}" if attempt else ""
+                path = folder / (name + suffix + ".field")
+                try:
+                    self.begin(path, "", "", "", self.get("alarm", 0), automatic=True)
+                    return
+                except FileExistsError:
+                    attempt += 1
         except (OSError, ValueError) as exc:
-            self.warn(exc)
+            self.warn(f"Could not start recording: {exc}")
 
-    def begin(self, path, event, venue, operator, limit):
+    def begin(self, path, event, venue, operator, limit, *, automatic=False):
         if self.log or not self.timer.isActive():
             raise ValueError("Start input first")
         meta = dict(
@@ -1239,6 +1258,10 @@ class Field(QWidget):
         )
         self.logStart = time.time()
         self.log = Log(path, meta)
+        self.log.automatic = automatic
+        if automatic:
+            self.put("lastSession", str(path))
+        self.record.setToolTip(str(path))
         self.lock(True)
         self.display()
 
@@ -1253,7 +1276,8 @@ class Field(QWidget):
             *[card[1] for card in self.cards],
         ]:
             w.setEnabled(not r)
-        self.record.setText("■   End log" if r else "●   Record")
+        self.alarmAction.setEnabled(not r)
+        self.record.setText("■   End" if r else "●   Record")
         self.record.setObjectName("active" if r else "")
         self.record.setStyleSheet("color:#ff5c5c" if r else "")
         self.note.setVisible(r)
@@ -1267,18 +1291,84 @@ class Field(QWidget):
         log = self.log
         self.log = None
         self.lock(False)
+        self.record.setToolTip("")
+        self.display()
         try:
+            if not log.hasRows:
+                log.event(self.logStart, "Ended before first complete reading")
             log.close()
         except OSError as exc:
-            self.warn("Session close failed: " + str(exc))
-        self.display()
+            self.warn(f"Session close failed: {exc}\nCheck {log.path}")
+            return
+        if log.automatic:
+            self.finishSession(Path(log.path))
+
+    def finishSession(self, source):
+        # Capture is already a complete, reopenable .field file before any prompt.
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Recording stopped")
+        dialog.setFixedWidth(490)
+        layout = QFormLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.addRow(label("Recording stopped", "#f0eee9", 18))
+        details = [QLineEdit() for _ in range(3)]
+        for name, edit in zip(("Name", "Venue", "Operator"), details):
+            edit.setMaxLength(48)
+            edit.setPlaceholderText("Optional")
+            layout.addRow(name, edit)
+        location = label(
+            f"Captured in {source}\nKeep original or close to leave this file unchanged.",
+            size=12,
+        )
+        location.setWordWrap(True)
+        location.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addRow(location)
+        buttons = QDialogButtonBox()
+        keep = buttons.addButton("Keep original", QDialogButtonBox.RejectRole)
+        browse = buttons.addButton("Save as…", QDialogButtonBox.ActionRole)
+        save = buttons.addButton("Save", QDialogButtonBox.AcceptRole)
+        save.setObjectName("primary")
+        save.setDefault(True)
+        layout.addRow(buttons)
+        keep.clicked.connect(dialog.reject)
+
+        def write(destination):
+            try:
+                finalize(source, destination, *(edit.text() for edit in details))
+            except (OSError, ValueError) as exc:
+                self.warn(
+                    f"Could not finalize the session: {exc}\nOriginal capture: {source}"
+                )
+                return
+            self.put("lastSession", str(destination))
+            dialog.accept()
+
+        def choose():
+            path = QFileDialog.getSaveFileName(
+                dialog,
+                "Save recording as",
+                str(source),
+                "Field (*.field)",
+                options=QFileDialog.DontConfirmOverwrite,
+            )[0]
+            if path:
+                write(
+                    Path(path if path.lower().endswith(".field") else path + ".field")
+                )
+
+        save.clicked.connect(lambda: write(source))
+        browse.clicked.connect(choose)
+        dialog.exec()
 
     def reports(self):
         path = (
             self.log.path
             if self.log
             else QFileDialog.getOpenFileName(
-                self, "Open session", "", "Field (*.field);;All files (*)"
+                self,
+                "Open session",
+                self.get("lastSession", str(self.sessionsFolder())),
+                "Field (*.field);;All files (*)",
             )[0]
         )
         if path:
@@ -1288,6 +1378,19 @@ class Field(QWidget):
                 self.warn(err)
 
     def closeEvent(self, event):
+        if self.log and self.log.automatic:
+            if (
+                QMessageBox.question(
+                    self,
+                    "Recording in progress",
+                    "End recording and close Field?\nThe capture will be kept even if you skip session details.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                event.ignore()
+                return
         self.stop()
         event.accept()
 

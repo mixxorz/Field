@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import csv, json, time
+import csv, json, time, os, shutil, tempfile
+from pathlib import Path
 from datetime import datetime, timezone
 import numpy as np
 from PySide6.QtWidgets import *
@@ -24,15 +25,58 @@ def title(spec):
     )
 
 
+def session_title(meta):
+    fields = (meta.get(k, "").strip() for k in ("event", "venue", "operator"))
+    return "    ·    ".join(filter(None, fields)) or "Session report"
+
+
+def finalize(source, destination, event, venue, operator):
+    """Rewrite only the header. Keep the flushed capture until a durable copy exists."""
+    source, destination = Path(source), Path(destination)
+
+    def copy(out):
+        with source.open("rb") as original:
+            meta = json.loads(original.readline())
+            meta.update(
+                event=event.strip(), venue=venue.strip(), operator=operator.strip()
+            )
+            out.write((json.dumps(meta, ensure_ascii=False) + "\n").encode())
+            shutil.copyfileobj(original, out)
+        out.flush()
+        os.fsync(out.fileno())
+
+    if destination == source:
+        tmp = tempfile.NamedTemporaryFile(dir=source.parent, delete=False)
+        path = Path(tmp.name)
+        try:
+            with tmp:
+                copy(tmp)
+            path.replace(source)
+        finally:
+            path.unlink(missing_ok=True)
+    else:
+        # Exclusive creation also covers a collision after the file picker closes.
+        with destination.open("xb") as out:
+            try:
+                copy(out)
+            except Exception:
+                out.close()
+                destination.unlink(missing_ok=True)
+                raise
+        source.unlink()
+
+
 class Log:
     def __init__(self, path, metadata):
         self.path = path
         self.file = open(path, "x", encoding="utf8", buffering=1)
         self.meta = metadata
         self.write(metadata)
+        self.hasRows = False
 
     def write(self, row):
         self.file.write(json.dumps(row, allow_nan=False, ensure_ascii=False) + "\n")
+        self.hasRows = True
 
     def add(self, t, e):
         values = [
@@ -178,7 +222,7 @@ class Chart(QWidget):
         label(
             20,
             29,
-            m["event"] + "    ·    " + m["venue"] + "    ·    " + m["operator"],
+            session_title(m),
             orange,
             18,
         )
