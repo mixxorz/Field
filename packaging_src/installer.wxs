@@ -3,7 +3,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer Field version is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ProgramsDir" Name="Programs"><Directory Id="INSTALLDIR" Name="Field" /></Directory>
+      <Directory Id="ProgramsDir" Name="Programs"><Directory Id="INSTALLDIR" Name="Field" ComponentGuidGenerationSeed="02B04F8E-75F1-42C9-85A2-CF41EBCA79EF" /></Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="Menu" Guid="18A84671-E17C-4388-9232-4270C31A780B">

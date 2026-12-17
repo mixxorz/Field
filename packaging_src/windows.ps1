@@ -6,7 +6,7 @@ if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
 function Build-Msi($Ver,$File) {
-    .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -sval -o $File packaging_src/installer.wxs
+    .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -o $File packaging_src/installer.wxs
     if ($LASTEXITCODE) {throw 'WiX build'}
 }
 function Run-Installer($Action,$File) {
