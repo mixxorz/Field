@@ -34,23 +34,38 @@ class Offer:
     asset: str
     notes: str
     size: int
+    version: str
 
     @property
     def url(self):
         return f"{REPO}/releases/download/{self.tag}/{self.asset}"
 
     def message(self, digest):
-        return f"Field-v1\n{self.channel}\n{self.tag}\n{self.asset}\n{self.size}\n{digest}\n".encode(
+        return f"Field-v1\n{self.channel}\n{self.tag}\n{self.asset}\n{self.version}\n{self.size}\n{digest}\n".encode(
             "ascii"
         )
 
 
-def select(entries, channel, installed, system):
+def version(text):
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}", text):
+        raise ValueError("Invalid version")
+    result = tuple(map(int, text.split(".")))
+    if any(i > limit for i, limit in zip(result, (255, 255, 65535))):
+        raise ValueError("Invalid MSI version")
+    return result
+
+
+def select(entries, channel, installed, system, current="0.0.0"):
     asset = {"win32": "Field-x64.msi", "darwin": "Field-universal.zip"}.get(system)
     if not asset:
         raise ValueError("Install a Windows or macOS package to enable updates.")
     best = None
-    minimum = rank(installed, channel)
+    minimum = version(current)
+    floor = (
+        rank(installed, channel)
+        if installed.startswith("nightly-" if channel == "nightly" else "v")
+        else 0
+    )
     for release in entries:
         if release.get("draft") or release.get("prerelease") is not (
             channel == "nightly"
@@ -61,7 +76,15 @@ def select(entries, channel, installed, system):
             value = rank(tag, channel)
         except ValueError:
             continue
-        if value <= minimum:
+        markers = [
+            m[1]
+            for x in release["assets"]
+            if (m := re.fullmatch(r"Field-version-([0-9.]+)\.txt", x["name"]))
+        ]
+        if len(markers) != 1 or value <= floor:
+            continue
+        build = version(markers[0])
+        if build <= minimum:
             continue
         targets = [x for x in release["assets"] if x["name"] == asset]
         if len(targets) != 1:
@@ -69,8 +92,10 @@ def select(entries, channel, installed, system):
         size = targets[0]["size"]
         if type(size) is not int or not 0 < size <= LIMIT:
             raise ValueError("Invalid update size")
-        best = Offer(tag, channel, asset, (release.get("body") or "")[:8000], size)
-        minimum = value
+        best = Offer(
+            tag, channel, asset, (release.get("body") or "")[:8000], size, markers[0]
+        )
+        minimum = build
     return best
 
 
@@ -98,12 +123,25 @@ def open_url(url):
     )
 
 
-def check(channel, installed, system=sys.platform, fetch=open_url):
-    with fetch(INDEX) as resp:
-        payload = resp.read(4_000_001)
+def check(channel, installed, system=sys.platform, fetch=open_url, current="0.0.0"):
+    url = INDEX if channel == "nightly" else INDEX.split("?")[0] + "/latest"
+    try:
+        with fetch(url) as resp:
+            payload = resp.read(4_000_001)
+    except urllib.error.HTTPError as e:
+        if channel == "stable" and e.code == 404:
+            return None
+        raise
     if len(payload) > 4_000_000:
         raise ValueError("Release list too large")
-    return select(json.loads(payload), channel, installed, system)
+    entries = json.loads(payload)
+    return select(
+        entries if channel == "nightly" else [entries],
+        channel,
+        installed,
+        system,
+        current,
+    )
 
 
 @dataclass(frozen=True)

@@ -53,7 +53,11 @@ class SoftwareUpdates(QDialog):
         if getattr(sys, "frozen", False) and path.is_file():
             self.meta = json.loads(path.read_text())
         self.tag = self.meta.get("tag", "Development build")
-        self.channel = self.meta.get("channel", "local")
+        self.channel = (
+            host.get("updateChannel", self.meta.get("channel", "local"))
+            if self.meta
+            else "local"
+        )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
@@ -61,8 +65,17 @@ class SoftwareUpdates(QDialog):
         self.title.setStyleSheet("font-size:18px;font-weight:600")
         layout.addWidget(self.title)
         layout.addWidget(
-            QLabel(f"Installed  {self.tag}     ·     Channel  {self.channel.title()}")
+            QLabel(f"Installed  {self.tag}   {self.meta.get('version','')}")
         )
+        from PySide6.QtWidgets import QComboBox
+
+        self.channels = QComboBox()
+        self.channels.setAccessibleName("Update channel")
+        self.channels.addItems(["Stable", "Nightly"])
+        self.channels.setCurrentIndex(int(self.channel == "nightly"))
+        self.channels.currentTextChanged.connect(self.switch_channel)
+        self.channels.setVisible(bool(self.meta))
+        layout.addWidget(self.channels)
         self.detail = QLabel()
         self.detail.setTextFormat(Qt.PlainText)
         self.detail.setWordWrap(True)
@@ -109,6 +122,17 @@ class SoftwareUpdates(QDialog):
         self.timer.start()
         QTimer.singleShot(1500, self.auto_check)
 
+    def switch_channel(self, name):
+        self.channel = name.lower()
+        self.host.put("updateChannel", self.channel)
+        self.offer = None
+        if self.stage:
+            self.stage.path.unlink(missing_ok=True)
+            self.stage = None
+        self.notes.hide()
+        self.host.updateButton.setText("Updates")
+        self.check()
+
     def preference(self, enabled):
         self.host.put("autoUpdates", enabled)
         if enabled:
@@ -139,6 +163,7 @@ class SoftwareUpdates(QDialog):
         self.action = action
         self.later.setText("Later" if self.offer else "Close")
         self.progress.setVisible(self.busy)
+        self.channels.setEnabled(not self.busy)
 
     def act(self):
         if self.action and not self.busy:
@@ -178,7 +203,9 @@ class SoftwareUpdates(QDialog):
     def check(self):
         self.work(
             "Checking for updates…",
-            lambda _: updates.check(self.channel, self.tag),
+            lambda _: updates.check(
+                self.channel, self.tag, current=self.meta.get("version", "0.0.0")
+            ),
             self.checked,
             self.check,
         )
@@ -225,6 +252,9 @@ class SoftwareUpdates(QDialog):
         )
 
     def safe(self):
+        if not self.stage or self.stage.offer.channel != self.channel:
+            self.detail.setText("Check the current channel before installing.")
+            return False
         if self.host.log is not None or self.host.timer.isActive():
             self.detail.setText(
                 "End the session log and stop measurement before installing."

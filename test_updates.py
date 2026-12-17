@@ -17,7 +17,10 @@ class UpdateTests(unittest.TestCase):
                 draft=False,
                 prerelease=True,
                 body="Changes",
-                assets=[dict(name="Field-x64.msi", size=4)],
+                assets=[
+                    dict(name="Field-x64.msi", size=4),
+                    dict(name="Field-version-12.3.4.txt"),
+                ],
             )
         ]
         self.offer = updates.select(self.feed, "nightly", "nightly-2026-12-01", "win32")
@@ -52,9 +55,15 @@ class UpdateTests(unittest.TestCase):
                 "stable",
                 "v1",
                 "win32",
-                lambda _: io.BytesIO(json.dumps(self.feed).encode()),
+                lambda _: io.BytesIO(json.dumps(self.feed[0]).encode()),
             ).tag,
             "v2",
+        )
+        self.assertIsNone(
+            updates.select(self.feed, "stable", "nightly-2026-12-01", "win32", "12.3.4")
+        )
+        self.assertIsNotNone(
+            updates.select(self.feed, "stable", "nightly-2026-12-01", "win32", "12.3.3")
         )
         self.feed[0]["draft"] = True
         self.assertIsNone(updates.select(self.feed, "stable", "v1", "win32"))
@@ -94,6 +103,7 @@ class UpdateTests(unittest.TestCase):
         w.updateButton.click()
         d = w.updater
         self.assertTrue(d.isVisible())
+        d.channel = "nightly"
         d.checked(self.offer)
         self.assertIn("disabled", d.detail.text())
         with patch.object(updates, "TRUSTED_KEY", self.pk), patch.object(
