@@ -174,30 +174,28 @@ class SpectrogramTests(unittest.TestCase):
         app.processEvents()
         self.assertFalse(upper.tip.isVisible() or lower.tip.isVisible())
 
-    def duration(self, w, seconds, accept=True):
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QSpinBox, QDialogButtonBox
+    def duration(self, w, seconds, partial=False):
+        from PySide6.QtWidgets import QSpinBox, QPushButton
 
-        values = []
-
-        def edit():
-            dialog = app.activeModalWidget()
-            spin = next(
-                x
-                for x in dialog.findChildren(QSpinBox)
-                if x.accessibleName() == "History duration in seconds"
-            )
-            values.append((spin.minimum(), spin.maximum(), spin.suffix()))
-            spin.setValue(seconds)
-            box = dialog.findChild(QDialogButtonBox)
-            box.button(
-                QDialogButtonBox.Ok if accept else QDialogButtonBox.Cancel
-            ).click()
-
-        QTimer.singleShot(10, edit)
         (w.specSettings if w.mode.currentIndex() == 2 else w.settingsBtn).click()
+        dialog = w.graphPanel
+        spin = next(
+            x
+            for x in dialog.findChildren(QSpinBox)
+            if x.accessibleName() == "History duration"
+        )
+        self.assertEqual(
+            (spin.minimum(), spin.maximum(), spin.suffix()), (1, 300, " s")
+        )
+        if partial:
+            spin.clear()
+        else:
+            spin.setValue(seconds)
+            self.assertEqual(w.get("plot", {})["History s"], seconds)
         app.processEvents()
-        self.assertEqual(values, [(1, 300, " s")])
+        self.assertTrue(dialog.isVisible())
+        dialog.findChild(QPushButton).click()
+        app.processEvents()
 
     def test_history_dialog_pause_rewind_and_reopen(self):
         w = self.openPlot()
@@ -224,7 +222,7 @@ class SpectrogramTests(unittest.TestCase):
         spec.frames.extend([np.full(len(spec.centers), -140)] * 4000)
         spec.sequence += 4000
         w.display()
-        self.duration(w, 300, False)
+        self.duration(w, 300, partial=True)
         self.assertEqual(w.opts["History s"], 12)
         self.assertEqual(plot.grab().toImage(), before)
         self.duration(w, 300)

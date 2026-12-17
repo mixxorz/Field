@@ -13,8 +13,12 @@ STYLE = """
 QWidget {background:#101113;color:#dedbd6;font-size:13px}
 QWidget#workspace {background:#090a0c}
 QFrame#card,QFrame#section {background:#101113;border-radius:6px}
+QPushButton::menu-indicator {image:none;width:0}
+QMenu {background:#1c1e22;border:1px solid #303238}
+QMenu::item {padding:8px 15px}
+QMenu::item:selected {background:#393127;color:#ffae55}
 QLabel,QTabBar,QProgressBar {background:transparent}
-QTabBar::tab {background:transparent;color:#aaaeb6;padding:8px 16px;border-bottom:2px solid transparent;font-weight:600}
+QTabBar::tab {background:transparent;color:#aaaeb6;padding:6px 10px;border-bottom:2px solid transparent;font-weight:600}
 QTabBar::tab:selected {border-bottom-color:#ff8a00;color:#ff9b33}
 QTabBar::tab:hover {background:#191a1e;color:white}
 QPushButton,QComboBox,QLineEdit,QSpinBox,QDoubleSpinBox,QPlainTextEdit,QListWidget {

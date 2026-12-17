@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import csv
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PySide6.QtCore import QSettings, QTimer, QSize
+from PySide6.QtGui import QFontInfo, QFontMetricsF, QImage
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QDialogButtonBox, QScrollArea
+import field
+from reports import Report, read
+from test_field import app, tone
+
+
+class CompactTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = QSettings(
+            QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
+        )
+        self.settings.clear()
+        self.addCleanup(self.settings.clear)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def open(self):
+        w = field.Field(True)
+        self.addCleanup(w.close)
+        w.resize(960, 540)
+        w.show()
+        app.processEvents()
+        return w
+
+    def test_layouts_and_decimal(self):
+        w = self.open()
+        self.assertEqual(w.count.currentText(), "3-up")
+        for n in range(1, 7):
+            w.count.setCurrentIndex(n - 1)
+            for mode in [0, 1, 2, 3, 0]:
+                w.mode.setCurrentIndex(mode)
+                app.processEvents()
+                self.assertEqual(
+                    w.size(), QSize(960, 540), (n, mode, w.minimumSizeHint())
+                )
+                frames = [f.geometry() for f, *_ in w.cards if f.isVisible()]
+                self.assertEqual(len(frames), n)
+                for j, frame in enumerate(frames):
+                    self.assertFalse(
+                        any(frame.intersects(other) for other in frames[:j])
+                    )
+                if n == 6:
+                    self.assertEqual(len(set(f.y() for f in frames)), 2)
+                    self.assertEqual(len(set(f.x() for f in frames)), 3)
+        w.timer.stop()
+        w.engine.preview.clear()
+        number = w.cards[5][3]
+        self.assertEqual(QFontInfo(number.digits).family(), "Kode Mono")
+        metrics = QFontMetricsF(number.digits)
+        self.assertLess(
+            max(metrics.horizontalAdvance(c) for c in "0123456789")
+            - min(metrics.horizontalAdvance(c) for c in "0123456789"),
+            0.1,
+        )
+        states = []
+        for value in (99.9, 100.0, -9.9, -100.0):
+            m = w.engine.meters[5]
+            w.offset = None if value < 0 else 120
+            m.value = m.maximum = value
+            w.display()
+            app.processEvents()
+            self.assertEqual(number.text(), str(value))
+            states.append(
+                (dict(number.cells())["."], *[c.geometry() for c in w.cards[5]])
+            )
+            self.assertGreater(number.cells()[0][1], 0)
+            self.assertFalse(number.grab().isNull())
+        self.assertEqual(states, [states[0]] * 4)
+        with patch.object(field.Path, "read_bytes", side_effect=OSError):
+            self.assertTrue(field.Reading.loadFont())
+
+    def test_thresholds_and_six_slot_roundtrip(self):
+        w = self.open()
+        w.count.setCurrentIndex(5)
+        w.timer.stop()
+        for i, m in enumerate(w.engine.meters):
+
+            def edit():
+                dialog = app.activeModalWidget()
+                colors = dialog.findChildren(QComboBox)[-1]
+                low, high = dialog.findChildren(QDoubleSpinBox)
+                ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+                results.append((colors.currentText(), low.suffix(), high.suffix()))
+                colors.setCurrentIndex(1)
+                low.setValue(high.value())
+                results.append(ok.isEnabled())
+                low.setValue(80 + i)
+                high.setValue(90 + i)
+                dialog.accept()
+
+            results = []
+            QTimer.singleShot(0, edit)
+            w.cards[i][1].click()
+            self.assertEqual(results, [("Off", " dB SPL", " dB SPL"), False])
+            self.assertIs(w.engine.meters[i], m)
+            for level, ink in [
+                (79, "#dedbd6"),
+                (80 + i, "#ffc04d"),
+                (90 + i, "#ff5c5c"),
+            ]:
+                m.value = level
+                w.display()
+                self.assertEqual(w.cards[i][3].ink, ink)
+        w.close()
+        w = self.open()
+        self.assertEqual(len(w.engine.meters), 6)
+        self.assertEqual(len(w.levelColors), 6)
+        self.assertEqual(w.levelColors["5/dB SPL"], [85, 95])
+        path = Path(self.tmp.name) / "six.field"
+        w.begin(path, "Test", "", "", 70)
+        self.assertFalse(w.count.isEnabled())
+        self.assertFalse(any(card[1].isEnabled() for card in w.cards))
+        for tick in range(1, 15):
+            w.consume(w.logStart + tick / 10, tone())
+        w.display()
+        self.assertTrue(all(c[3].ink == "#ff5c5c" for c in w.cards))
+        w.resetmax(5)
+        self.assertEqual(w.cards[5][2].text(), "Max  —")
+        self.assertNotEqual(w.cards[4][2].text(), "Max  —")
+        w.endlog()
+        w.close()
+        meta, rows = read(path)
+        self.assertEqual(meta["units"], ["dB SPL"] * 6)
+        self.assertEqual(rows[-1][4], list(range(1, 7)))
+        self.assertEqual(rows[-1][2], [False, True, True, False, False, False])
+        report = Report(None, path)
+        self.addCleanup(report.close)
+        report.resize(960, 540)
+        report.show()
+        app.processEvents()
+        self.assertEqual(len(report.chart.series), 6)
+        self.assertGreater(
+            report.findChild(QScrollArea).verticalScrollBar().maximum(), 0
+        )
+        for ext in ("pdf", "csv", "png"):
+            report.export(str(path.with_suffix("." + ext)), ext)
+        with path.with_suffix(".csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.reader(f))
+            self.assertIn("6 Z · Slow", rows[0][6])
+            self.assertTrue(all(rows[1][1:7]))
+        self.assertFalse(QImage(str(path.with_suffix(".png"))).isNull())
+        self.assertTrue(path.with_suffix(".pdf").read_bytes().startswith(b"%PDF"))
+
+    def test_legacy_counts_and_digital(self):
+        w = self.open()
+        w.put("slots", [["C", "Slow", 15], ["A", "Fast", 1], ["Z", "Peak", 10]])
+        w.put("count", 1)
+        w.close()
+        w = self.open()
+        self.assertEqual(w.count.currentText(), "2-up")
+        self.assertEqual(w.specs[0], ["C", "Slow", 15])
+        w.index = 1
+        w.offset = None
+        w.levelColors = {"0/dBFS": [-40, -20], "1/dB SPL": [1, 2]}
+        for n in range(1, 4):
+            w.count.setCurrentIndex(n - 1)
+            w.offset = None
+            w.newEngine()
+            path = Path(self.tmp.name) / f"legacy{n}.field"
+            w.begin(path, "Test", "", "", 70)
+            w.consume(w.logStart + 0.1, tone())
+            w.display()
+            self.assertEqual(w.cards[0][3].ink, "#ffc04d")
+            w.endlog()
+            report = Report(None, path)
+            self.assertEqual(len(report.chart.series), n)
+            self.assertIsNone(report.meta["limit"])
+            report.close()

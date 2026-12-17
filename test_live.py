@@ -2,8 +2,7 @@
 import unittest
 from unittest.mock import patch
 import numpy as np
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialogButtonBox, QComboBox
+from PySide6.QtWidgets import QPushButton, QComboBox
 from test_field import app, tmp, tone
 from pathlib import Path
 import field
@@ -141,20 +140,18 @@ class LiveTests(unittest.TestCase):
         old = w.engine.size
         history = w.engine.spectrogram
 
-        def select():
-            d = app.activeModalWidget()
-            ctrl = next(
-                c
-                for c in d.findChildren(QComboBox)
-                if c.accessibleName() == "RTA window"
-            )
-            ctrl.setCurrentText("Quick")
-            d.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
-
-        QTimer.singleShot(0, select)
         w.settingsBtn.click()
+        panel = w.graphPanel
+        ctrl = next(
+            c
+            for c in panel.findChildren(QComboBox)
+            if c.accessibleName() == "RTA window"
+        )
+        ctrl.setCurrentText("Quick")
+        self.assertTrue(panel.isVisible())
         self.assertEqual(w.engine.size, old // 4)
         self.assertIs(history, w.engine.spectrogram)
         self.assertEqual(w.get("plot", {})["RTA window"], "Quick")
-        w.opts["RTA window"] = "Detailed"
-        w.put("plot", w.opts)
+        ctrl.setCurrentText("Detailed")
+        panel.findChild(QPushButton).click()
+        self.assertIsNone(w.graphPanel)

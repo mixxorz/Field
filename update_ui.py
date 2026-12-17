@@ -131,7 +131,7 @@ class SoftwareUpdates(QDialog):
             self.stage.path.unlink(missing_ok=True)
             self.stage = None
         self.notes.hide()
-        self.host.updateButton.setText("Updates")
+        self.host.updateAction.setText("Check for Updates")
         self.check()
 
     def preference(self, enabled):
@@ -213,7 +213,9 @@ class SoftwareUpdates(QDialog):
 
     def checked(self, offer):
         self.offer = offer
-        self.host.updateButton.setText("Updates  ●" if offer else "Updates")
+        self.host.updateAction.setText(
+            "Check for Updates  ●" if offer else "Check for Updates"
+        )
         self.notes.setVisible(bool(offer))
         if not offer:
             self.state(

@@ -15,7 +15,7 @@ class Plot(QWidget):
         super().__init__()
         self.host = host
         self.setMouseTracking(True)
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(96)
         self.setCursor(Qt.CrossCursor)
 
     def mouseMoveEvent(self, event):
@@ -37,9 +37,10 @@ class Plot(QWidget):
         a = self.host
         e = a.engine
         o = a.opts
-        w, h = self.width() - 105, self.height() - 65
+        compact = self.height() < 180
+        w, h = self.width() - 105, self.height() - (47 if compact else 65)
         p.fillRect(self.rect(), QColor("#101113"))
-        p.translate(72, 35)
+        p.translate(72, 25 if compact else 35)
         font = p.font()
         font.setPixelSize(12)
         p.setFont(font)
@@ -94,7 +95,7 @@ class Plot(QWidget):
         )
         label(
             -39,
-            -18,
+            -16 if compact else -18,
             units,
             "#dedbd6",
         )
@@ -106,17 +107,19 @@ class Plot(QWidget):
 
         for i in range(9):
             line(0, i * h / 8, w, i * h / 8)
-            label(-39, i * h / 8, f"{high-span*i/8:.0f}")
-        if e.avg is not None:
-            peak = f[np.argmax(e.avg)]
-            label(w - 66, -18, f"Peak  {peak:,.0f} Hz", orange)
-        label(-39, h + 15, "Hz", gray)
+            if not i % (4 if h < 72 else 2 if h < 140 else 1):
+                label(-39, i * h / 8, f"{high-span*i/8:.0f}")
+        label(-39, h + (13 if compact else 15), "Hz", gray)
         for t in ticks:
             if t > top:
                 continue
             u = w * scale(t)
             line(u, 0, u, h, "#242428")
-            label(u, h + 15, f"{t/1000:.3g}k" if t >= 1000 else f"{t:.3g}")
+            label(
+                u,
+                h + (13 if compact else 15),
+                f"{t/1000:.3g}k" if t >= 1000 else f"{t:.3g}",
+            )
         p.save()
         p.setClipRect(QRectF(0, 0, w, h))
 
@@ -132,7 +135,7 @@ class Plot(QWidget):
                 )
             )
 
-        if e.avg is not None and a.live.isChecked():
+        if e.avg is not None:
             v = db(e.avg) + cal
             if o["Style"] == "Bars":
                 edges = np.r_[0, (x[1:] + x[:-1]) / 2, w]
@@ -143,22 +146,18 @@ class Plot(QWidget):
                     )
             else:
                 trace(f, v, orange, o["Width"])
-        for item in a.traces:
-            if item["show"]:
-                trace(
-                    item["f"],
-                    np.array(item["v"]) + item["shift"] + cal,
-                    item["color"],
-                )
-        if a.target is not None:
-            trace(a.target[0], a.target[1] + o["Target shift"] + cal, "#52d62d")
         p.restore()
         if a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None:
             u = a.cursor * w
             i = np.argmin(abs(x - u))
             line(u, 0, u, h, "#dedbd6")
-            label(w / 2 - 45, -18, f"{f[i]:.1f} Hz", "#dedbd6")
-            label(w / 2 + 45, -18, f"{db(e.avg[i])+cal:.1f} {units}", orange)
+            label(w / 2 - 45, -16 if compact else -18, f"{f[i]:.1f} Hz", "#dedbd6")
+            label(
+                w / 2 + 45,
+                -16 if compact else -18,
+                f"{db(e.avg[i])+cal:.1f} {units}",
+                orange,
+            )
 
 
 class LevelArrow(QSlider):
@@ -316,7 +315,7 @@ class HistoryPlot(QWidget):
     def __init__(self, host):
         super().__init__()
         self.host = host
-        self.setMinimumHeight(196)
+        self.setMinimumHeight(106)
         self.setMouseTracking(True)
         self.setCursor(Qt.CrossCursor)
         self.pointer = None
@@ -351,6 +350,10 @@ class HistoryPlot(QWidget):
         super().resizeEvent(event)
 
     def region(self):
+        if self.height() < 180:
+            return QRectF(
+                72, 25, max(1, self.width() - 105), max(1, self.height() - 47)
+            )
         return QRectF(72, 35, max(1, self.width() - 105), max(1, self.height() - 65))
 
     def mouseMoveEvent(self, event):
@@ -388,7 +391,10 @@ class HistoryPlot(QWidget):
 
     @staticmethod
     def row_bins(count, height, seconds):
-        bins = np.arange(count) * HOP_MS * int(height) // (1000 * seconds)
+        # At a pixel boundary use the same half-open row as int(pointer.y()).
+        bins = np.maximum(0, np.arange(count) * HOP_MS * int(height) - 1) // (
+            1000 * seconds
+        )
         return np.minimum(bins, int(height) - 1)
 
     def sample(self, pos):
@@ -503,7 +509,8 @@ class HistoryPlot(QWidget):
             p.restore()
         else:
             text(w / 2, area.center().y(), "Waiting for audio", gray, width=240)
-        text(33, 16, "dBFS", "#dedbd6", 12)
+        header = 10 if self.height() < 180 else 16
+        text(33, header, "dBFS", "#dedbd6", 12)
         status = (
             "PAUSED"
             if self.frozen is not None
@@ -519,14 +526,14 @@ class HistoryPlot(QWidget):
         )
         text(
             w - 155,
-            16,
+            header,
             f"{spec.ppo} pts/oct   ·   80 ms hop   ·   16k Hann",
             gray,
             12,
             width=290,
         )
         if status in ("PAUSED", "REWIND"):
-            text(111, 16, status, orange, 12, bold=True)
+            text(111, header, status, orange, 12, bold=True)
         for hz in [
             20,
             31.5,
@@ -555,12 +562,12 @@ class HistoryPlot(QWidget):
             line(x, area.top(), x, area.bottom(), "#40c2c2c2")
             text(
                 x,
-                area.bottom() + 15,
+                area.bottom() + (13 if self.height() < 180 else 15),
                 f"{hz/1000:g}k" if hz >= 1000 else f"{hz:g}",
                 size=12,
             )
-        text(33, area.bottom() + 15, "Hz", gray, 12)
-        steps = 8 if area.height() > 360 else 4
+        text(33, area.bottom() + (13 if self.height() < 180 else 15), "Hz", gray, 12)
+        steps = 8 if area.height() > 360 else 4 if area.height() >= 80 else 2
         for i in range(steps + 1):
             y = area.bottom() - area.height() * i / steps
             age = back * HOP_SECONDS + seconds * i / steps

@@ -9,7 +9,7 @@ These are test builds. Windows has no Authenticode signature. The Mac app is ad 
 
 ## Updates
 
-Open **Updates** in a packaged build. Choose Nightly (dated prereleases) or Stable (the latest v-number release). A check runs in the background. Automatic startup and six-hour checks are opt-in. The dot on Updates indicates an available build. Read What's New, choose Later or retry after an error. Development builds have no feed. Checks use public GitHub release metadata, never session data. Actions-only builds do not appear there.
+Open **••• → Check for Updates** in a packaged build. Choose Nightly (dated prereleases) or Stable (the latest v-number release). A check runs in the background. Automatic startup and six-hour checks are opt-in. The dot on Updates indicates an available build. Read What's New, choose Later or retry after an error. Development builds have no feed. Checks use public GitHub release metadata, never session data. Actions-only builds do not appear there.
 
 **This build checks only.** No Field signing identity has been established. Download and installation stay disabled. Release notes, asset hashes supplied by a server and OS ad hoc signatures cannot authorize execution. Enabling install requires a reviewed build pinning a Field-specific Ed25519 public key in updates.TRUSTED_KEY and an independent signing process. Install that first trusted build manually. No private keys belong in this repository.
 

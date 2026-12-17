@@ -3,3 +3,5 @@ upstream/** -text
 LICENSE -text
 *.icns binary
 *.ico binary
+*.ttf binary
+fonts/OFL.txt -text -whitespace

@@ -172,7 +172,7 @@ class Tests(unittest.TestCase):
         w = field.Field(True)
         w.index = 1
         w.offset = None
-        w.engine = Engine(48000, None, w.specs)
+        w.newEngine()
         w.begin(str(path), "Uncalibrated", "Lab", "Test", 90)
         start = time.time() + 0.1
         w.consume(start, tone())
@@ -189,10 +189,11 @@ class Tests(unittest.TestCase):
         self.assertTrue(report.chart.series[0][-1][-1])
         report.close()
 
-    def test_traces_and_settings(self):
+    def test_legacy_data_and_settings(self):
         w = field.Field(True)
-        f = w.engine.centers
-        w.addtrace("A", f, np.full(len(f), -32))
+        w.put("traces", [{"name": "A"}])
+        w.put("target", [[20, 20000], [3, 3]])
+        w.put("mic/" + w.ident, [[20, 20000], [3, 3]])
         with patch.object(
             field,
             "form",
@@ -200,6 +201,7 @@ class Tests(unittest.TestCase):
                 "Weighting": "C",
                 "Response": "Leq",
                 "Leq window (minutes)": 2,
+                "Level colors": "Off",
             },
         ):
             w.cards[1][1].click()
@@ -210,7 +212,11 @@ class Tests(unittest.TestCase):
         w = field.Field(True)
         self.assertEqual(len(w.engine.meters), 2)
         self.assertEqual(w.engine.meters[1].curve, "C")
-        self.assertEqual(w.traces[-1]["name"], "A")
+        self.assertEqual(w.get("traces", [])[-1]["name"], "A")
+        self.assertFalse(hasattr(w, "traces"))
+        self.assertFalse(hasattr(w, "target"))
+        self.assertEqual(w.get("mic/" + w.ident, None), [[20, 20000], [3, 3]])
+        self.assertEqual(w.get("target", None), [[20, 20000], [3, 3]])
         w.settings.clear()
         w.close()
 
