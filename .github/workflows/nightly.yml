@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '0 22 * * *'
   workflow_dispatch:
+    inputs:
+      publish_sha:
+        description: 'Leave empty for a test build. Enter the full main SHA to publish a dated prerelease.'
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -10,9 +15,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
-    permissions:
-      contents: read
-      actions: read
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.meta.outputs.build }}
@@ -26,8 +28,7 @@ jobs:
           persist-credentials: false
       - id: meta
         env:
-          GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ github.repository == 'mixxorz/Field' && vars.FIELD_PUBLISH_NIGHTLIES == 'true' }}
+          PUBLISH_SHA: ${{ inputs.publish_sha }}
         run: python3 packaging_src/plan.py
   build:
     needs: plan
@@ -95,14 +96,36 @@ jobs:
           ditto -x -k out/Field-universal.zip out
           python3 packaging_src/native.py audit out/Field.app
           cmp out/Field-source.zip out/Field.app/Contents/Resources/compliance/Field-source.zip
+          for file in LICENSE NOTICE.md legal/*; do
+            cmp "$file" "out/Field.app/Contents/Resources/compliance/$file"
+          done
           uname -m
           QT_QPA_PLATFORM=offscreen out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater
           test -s Field-live.png
+  sources:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          sha256sum -c upstream.sha256
+          python3 packaging_src/qt_sources.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Field-sources
+          path: Field-Qt-source.zip
+          if-no-files-found: error
+          retention-days: 7
   publish:
-    needs: [plan, build, verify-mac]
+    needs: [plan, build, verify-mac, sources]
     if: >-
-      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
-      github.repository == 'mixxorz/Field' && vars.FIELD_PUBLISH_NIGHTLIES == 'true' &&
+      github.repository == 'mixxorz/Field' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_sha == github.sha)) &&
+      needs.sources.result == 'success' &&
       needs.build.result == 'success' && needs.verify-mac.result == 'success'
     permissions:
       contents: write
@@ -128,9 +151,15 @@ jobs:
           cmp packages/Field-{universal,windows}/Field-version-"$VERSION".txt
           test "$(cat "packages/Field-universal/Field-version-$VERSION.txt")" = "$GITHUB_SHA"
           test "$(gh api repos/mixxorz/Field/commits/main --jq .sha)" = "$GITHUB_SHA"
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "Refusing to reuse $TAG"
+            exit 1
+          fi
           {
             echo "Field $VERSION built from $GITHUB_SHA"
             echo 'Unsigned Windows x64 MSI and ad hoc signed Universal 2 Mac app. Keep sessions outside the installation. No signing key for in-app installation.'
+            echo 'Manual installation only. Windows x64 users should open Field-x64.msi. On Intel or Apple silicon Macs running macOS 14+, extract Field-universal.zip.'
+            echo "Field-source.zip includes complete Field and Open Sound Meter derivative source under GPLv3 or later. Field-Qt-source.zip contains matching Qt and PySide source. [Licenses and replacement instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/legal/README.md)."
             if [[ -n "$PREVIOUS" ]]; then
               git log --format='- %s (%h)' "$PREVIOUS..$GITHUB_SHA"
             fi
@@ -138,4 +167,4 @@ jobs:
           gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Field $TAG" --notes-file notes.md \
             packages/Field-universal/Field-universal.zip packages/Field-windows/Field-x64.msi \
-            packages/Field-universal/Field-source.zip "packages/Field-universal/Field-version-$VERSION.txt"
+            packages/Field-sources/Field-Qt-source.zip packages/Field-universal/Field-source.zip "packages/Field-universal/Field-version-$VERSION.txt"

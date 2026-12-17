@@ -38,5 +38,8 @@ Run-Installer /i $msi
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
 if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
+foreach ($file in 'LICENSE','NOTICE.md','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
+    if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
+}
 Run-Installer /x $msi
 if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}

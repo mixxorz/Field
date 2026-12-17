@@ -15,8 +15,13 @@ if sys.platform == "win32":
     a.binaries = [
         b
         for b in a.binaries
-        if "libportaudio" not in b[0].lower()
-        or Path(b[0]).name == "libportaudio64bit.dll"
+        if not Path(b[0])
+        .name.lower()
+        .startswith(("opengl32sw.dll", "api-ms-win-", "ucrtbase.dll"))
+        and (
+            "libportaudio" not in b[0].lower()
+            or Path(b[0]).name == "libportaudio64bit.dll"
+        )
     ]
 pyz = PYZ(a.pure)
 exe = EXE(
