@@ -81,6 +81,7 @@ class SoftwareUpdates(QDialog):
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
         self.notes = QPlainTextEdit()
+        self.notes.setStyleSheet("QPlainTextEdit { min-height: 132px; }")
         self.notes.setReadOnly(True)
         self.notes.setAccessibleName("What’s New")
         self.notes.hide()

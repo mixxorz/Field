@@ -158,3 +158,5 @@ class UpdateTests(unittest.TestCase):
                 if expected == "Retry":
                     d.primary.click()
             self.assertIn("Changes", d.notes.toPlainText())
+            app.processEvents()
+            self.assertGreaterEqual(d.notes.viewport().height(), 100)
