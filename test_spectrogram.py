@@ -290,6 +290,8 @@ class SpectrogramTests(unittest.TestCase):
 
     def test_render_orientation_scroll_and_inspection(self):
         w = Field(True)
+        # Use a fixed viewport regardless of the headless runner's screen size.
+        w.resize(960, 540)
         w.show()
         w.mode.setCurrentIndex(2)
         app.processEvents()
@@ -311,7 +313,12 @@ class SpectrogramTests(unittest.TestCase):
             w.display()
 
         def red(img, f, age):
-            return img.pixelColor(pixel(f, age).toPoint()).red()
+            # A narrow band may land either side of the rounded x coordinate.
+            # Keep the exact row so the time/scroll assertion stays pixel precise.
+            point = (pixel(f, age) * img.devicePixelRatio()).toPoint()
+            return max(
+                img.pixelColor(point.x() + dx, point.y()).red() for dx in (-1, 0, 1)
+            )
 
         blocks(400, 25)
         blocks(3200, 20)

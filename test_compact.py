@@ -150,6 +150,46 @@ class CompactTests(unittest.TestCase):
         self.assertFalse(QImage(str(path.with_suffix(".png"))).isNull())
         self.assertTrue(path.with_suffix(".pdf").read_bytes().startswith(b"%PDF"))
 
+    def test_graph_live_during_recording(self):
+        from PySide6.QtWidgets import QSpinBox, QPushButton
+
+        w = self.open()
+        w.begin(Path(self.tmp.name) / "graph.field", "Test", "", "", 90)
+        for tick in range(1, 41):
+            w.consume(w.logStart + tick / 10, w.synthetic())
+        w.display()
+        w.hold.click()
+        frozen = w.water.frozen
+        before = w.water.grab().toImage()
+        meters = w.engine.meters
+        w.settingsBtn.click()
+        panel = w.graphPanel
+        controls = {
+            x.accessibleName(): x
+            for kind in (QSpinBox, QComboBox)
+            for x in panel.findChildren(kind)
+        }
+        history = controls["History duration"]
+        history.clear()
+        self.assertEqual(w.get("plot", {})["History s"], 4)
+        history.setValue(12)
+        self.assertNotEqual(before, w.water.grab().toImage())
+        before = w.rta.grab().toImage()
+        controls["Style"].setCurrentText("Line")
+        self.assertNotEqual(before, w.rta.grab().toImage())
+        self.assertTrue(panel.isVisible())
+        self.assertIs(w.water.frozen, frozen)
+        self.assertIs(w.engine.meters, meters)
+        self.assertTrue(w.log)
+        w.mode.setCurrentIndex(2)
+        w.specSettings.click()
+        self.assertIs(w.graphPanel, panel)
+        self.assertEqual(history.value(), 12)
+        panel.findChild(QPushButton).click()
+        w.close()
+        w = self.open()
+        self.assertEqual((w.opts["History s"], w.opts["Style"]), (12, "Line"))
+
     def test_legacy_counts_and_digital(self):
         w = self.open()
         w.put("slots", [["C", "Slow", 15], ["A", "Fast", 1], ["Z", "Peak", 10]])

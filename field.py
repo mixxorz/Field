@@ -358,7 +358,7 @@ class Field(QWidget):
         self.badge = label("", orange, 12)
         self.cal = button("Calibrate", self.calibrate)
         self.overload = button("No clip", self.clearclip)
-        self.overload.setMinimumWidth(112)
+        self.overload.setStyleSheet("padding:5px 3px;color:#ff5c5c")
         self.resetBtn = button("Reset", self.reset)
         self.refresh = button("Refresh", lambda: self.scan(True))
         populate(
@@ -398,6 +398,9 @@ class Field(QWidget):
             fill.setTextVisible(False)
             fill.setStyleSheet("QProgressBar::chunk{background:" + colors[i] + "}")
             detail = label("", "#aaafb7", 12)
+            # The previous layout's full Leq text must not widen a compact card
+            # while Qt is moving the six widgets into their new grid positions.
+            detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             detail.setAlignment(Qt.AlignCenter)
 
             self.cards.append((frame, cfg, mx, number, fill, detail))
@@ -1061,7 +1064,6 @@ class Field(QWidget):
         e = self.engine
         self.overload.setVisible(bool(e.clipped))
         self.overload.setText("Clip · Clear")
-        self.overload.setStyleSheet("color:#ff5c5c" if e.clipped else "")
         for i, (m, (_, cfg, mx, num, fill, detail)) in enumerate(
             zip(e.meters, self.cards)
         ):
@@ -1117,7 +1119,8 @@ class Field(QWidget):
                     text = f"Filling {k//60:02}:{k%60:02}"
                 elif text == "Calibration required":
                     text = "Calibrate first"
-            detail.setText(u + ("    ·    " + text if dose or m.mode == "Leq" else ""))
+            separator = " · " if self.compact else "    ·    "
+            detail.setText(u + (separator + text if dose or m.mode == "Leq" else ""))
         prior = getattr(self, "lastTicks", 0)
         frames = e.spectrogram.sequence
         self.seek.setMaximum(max(0, len(e.spectrogram.frames) - 1))
