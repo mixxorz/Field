@@ -10,6 +10,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   plan:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.meta.outputs.build }}
@@ -22,6 +25,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.repository == 'mixxorz/Field' && vars.FIELD_PUBLISH_NIGHTLIES == 'true' }}
         run: python3 packaging_src/plan.py
   build:
     needs: plan
