@@ -88,6 +88,53 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(len(w.engine.calhistory), 1)
         self.assertAlmostEqual(rows[-1][0] - w.logStart, 0.32, places=5)
 
+    def test_burst_maximum_and_independent_reset(self):
+        w = field.Field(True)
+        self.addCleanup(w.close)
+        w.specs[:2] = [["A", "Fast", 15], ["A", "Fast", 15]]
+        w.count.setCurrentIndex(1)
+        w.reset()
+        w.show()
+        path = Path(tmp.name) / "burst-max.field"
+        w.begin(str(path), "Burst", "", "", 0)
+        w.timer.blockSignals(True)
+        t = w.logStart
+        first, second = [card[2] for card in w.cards[:2]]
+        number = w.cards[0][3]
+
+        def send(block):
+            nonlocal t
+            t += len(block) / w.rate
+            w.consume(t, block)
+            w.display()
+            app.processEvents()
+
+        send(tone(a=0.001))
+        burst = tone(a=0.5)[: w.engine.packet]
+        silence = np.zeros_like(burst)
+        send(burst)
+        high = float(number.text())
+        self.assertGreater(high, 100)
+        self.assertEqual(first.text(), "Max  " + number.text())
+        self.assertEqual(second.text(), first.text())
+        first.click()
+        w.display()
+        self.assertEqual(first.text(), "Max  —")
+        send(silence)
+        self.assertLess(float(number.text()), high)
+        self.assertEqual(first.text(), "Max  " + number.text())
+        for _ in range(3):
+            send(silence)
+        self.assertEqual(second.text(), f"Max  {high:.1f}")
+        self.assertLess(float(first.text().split()[-1]), high)
+        w.endlog()
+        rows = read(path)[1]
+        self.assertEqual(len(rows), 2)
+        self.assertFalse(w.engine.clipped)
+        self.assertLess(rows[-1][1][0], high)
+        self.assertEqual(rows[-1][1][0], rows[-1][1][1])
+        self.assertAlmostEqual(rows[-1][1][0], w.engine.meters[1].maximum, places=5)
+
     def test_quick_settings(self):
         w = field.Field(True)
         self.addCleanup(w.close)

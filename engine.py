@@ -60,6 +60,7 @@ class Meter:
         self.curve, self.mode, minutes = spec
         self.window = Window(minutes * 60)
         self.maximum = -np.inf
+        self.preview_maximum = -np.inf
         self.value = None
         self.dose = 0.0
 
@@ -165,6 +166,12 @@ class Engine:
                 self.preview[key] = db(v + np.sum(y * y * weights[-len(y) :])) + (
                     self.offset or 0
                 )
+            # Latch every packet, even when multiple packets share a repaint.
+            # Duplicate slots share a detector but reset their maxima separately.
+            for meter in self.meters:
+                value = self.preview.get((meter.curve, meter.mode))
+                if value is not None:
+                    meter.preview_maximum = max(meter.preview_maximum, value)
         return None
 
     def feed(self, x, average="Fast", correction=None, *, tail=None):

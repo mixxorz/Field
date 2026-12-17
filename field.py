@@ -623,7 +623,8 @@ class Field(QWidget):
         self.display()
 
     def resetmax(self, i):
-        self.engine.meters[i].maximum = -np.inf
+        meter = self.engine.meters[i]
+        meter.maximum = meter.preview_maximum = -np.inf
         self.display()
 
     def calibrate(self):
@@ -946,9 +947,8 @@ class Field(QWidget):
                     if alarm
                     else num.styleSheet().replace("#ff5c5c", "#dedbd6")
                 )
-            mx.setText(
-                "Max  " + (f"{m.maximum:.1f}" if np.isfinite(m.maximum) else "—")
-            )
+            high = max(m.maximum, m.preview_maximum)
+            mx.setText("Max  " + (f"{high:.1f}" if np.isfinite(high) else "—"))
             fill.setValue(
                 0
                 if v == None
