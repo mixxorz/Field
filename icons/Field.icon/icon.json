@@ -1,0 +1,26 @@
+{
+  "color-space-for-untagged-svg-colors": "srgb",
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.21176,0.21961,0.25490,1.00000",
+      "srgb:0.05490,0.05882,0.07843,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Spectrum",
+      "lighting": "individual",
+      "layers": [
+        {
+          "name": "Six bands",
+          "image-name": "Spectrum.svg",
+          "glass": true,
+          "fill": "automatic"
+        }
+      ],
+      "specular": true,
+      "translucency": { "enabled": false, "value": 0.5 }
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}

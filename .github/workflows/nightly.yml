@@ -62,6 +62,9 @@ jobs:
           python-version: '3.12'
       - if: runner.os == 'macOS'
         run: |
+          xcodes=(/Applications/Xcode_26*.app)
+          test -d "${xcodes[0]}"
+          echo "DEVELOPER_DIR=${xcodes[0]}/Contents/Developer" >> "$GITHUB_ENV"
           curl -fsSL https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg -o /tmp/python.pkg
           echo "8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4  /tmp/python.pkg" | shasum -a 256 -c -
           sudo installer -pkg /tmp/python.pkg -target /
@@ -100,6 +103,13 @@ jobs:
       - run: |
           ditto -x -k out/Field-universal.zip out
           python3 packaging_src/native.py audit out/Field.app
+          app=out/Field.app/Contents
+          test "$(plutil -extract CFBundleIconName raw "$app/Info.plist")" = Field
+          test "$(plutil -extract CFBundleIconFile raw "$app/Info.plist")" = Field.icns
+          cmp icons/Field.icns "$app/Resources/Field.icns"
+          iconutil -c iconset "$app/Resources/Field.icns" -o "$RUNNER_TEMP/Field.iconset"
+          xcrun assetutil --info "$app/Resources/Assets.car" > "$RUNNER_TEMP/catalog.json"
+          grep -i Field "$RUNNER_TEMP/catalog.json"
           cmp out/Field-source.zip out/Field.app/Contents/Resources/compliance/Field-source.zip
           for file in LICENSE NOTICE.md legal/*; do
             cmp "$file" "out/Field.app/Contents/Resources/compliance/$file"

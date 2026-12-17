@@ -18,6 +18,9 @@ function Run-Installer($Action,$File) {
 function Test-Launch {
     $item = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
     if ($item.TargetPath -ne "$path\Field.exe") {throw 'Start menu target'}
+    if ($item.IconLocation -notin @('', ',0', "$path\Field.exe,0")) {throw "Unexpected shortcut icon $($item.IconLocation)"}
+    python packaging_src/check_windows_icon.py $item.TargetPath
+    if ($LASTEXITCODE) {throw 'Incorrect executable icon'}
     Write-Host "Testing shortcut target $($item.TargetPath)"
     if (Test-Path Field-live.png) {Move-Item Field-live.png prior-live.png}
     $p = Start-Process $item.TargetPath -ArgumentList '--smoke --spectrogram --require-driver --require-updater' -PassThru

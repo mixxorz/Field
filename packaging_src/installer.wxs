@@ -1,5 +1,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Field" Manufacturer="Field" Version="$(Version)" UpgradeCode="3F6C4EFA-4AF2-43CD-8A49-0FD0D5584328" Scope="perUser" InstallerVersion="500" Compressed="yes">
+    <Icon Id="Field.ico" SourceFile="icons/Field.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Field.ico" />
+    <!-- Start menu uses the target executable's embedded multi-size icon. -->
     <MajorUpgrade DowngradeErrorMessage="A newer Field version is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">

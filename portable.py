@@ -10,7 +10,9 @@ zipapp.create_archive(
     interpreter="/usr/bin/env python3",
     main="field:main",
     compressed=True,
-    filter=lambda path: path.parts[0] in ("upstream", "locks")
+    filter=lambda path: path.parts[0] in ("upstream", "locks", "icons")
+    and "__pycache__" not in path.parts
+    and path.suffix != ".png"
     or (
         len(path.parts) == 1
         and (
