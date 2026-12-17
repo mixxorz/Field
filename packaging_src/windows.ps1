@@ -1,0 +1,32 @@
+$ErrorActionPreference = 'Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {throw 'Requires a disposable GitHub runner'}
+$path = "$env:LOCALAPPDATA\Programs\Field"
+$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field.lnk'
+if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
+dotnet tool install wix --version 5.0.2 --tool-path .build-tools
+if ($LASTEXITCODE) {throw 'WiX install'}
+function Build-Msi($Ver,$File) {
+    .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -sval -o $File packaging_src/installer.wxs
+    if ($LASTEXITCODE) {throw 'WiX build'}
+}
+function Run-Installer($Action,$File) {
+    $process = Start-Process msiexec.exe -ArgumentList @($Action,"`"$File`"",'/qn','/norestart','/l*v','installer.log') -PassThru -Wait
+    if ($process.ExitCode) {Select-String 'Return value 3' -Path installer.log -Context 10; throw "MSI $($process.ExitCode)"}
+}
+function Test-Launch {
+    $item = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+    if ($item.TargetPath -ne "$path\Field.exe") {throw 'Start menu target'}
+    $p = Start-Process $item.TargetPath -ArgumentList '--smoke --spectrogram --require-driver' -Wait -PassThru
+    if ($p.ExitCode -or !(Test-Path Field-live.png)) {throw 'Installed smoke failed'}
+}
+$msi="$pwd\out\Field-x64.msi"
+Build-Msi '0.1.0' "$pwd\prior.msi"
+Build-Msi $env:VERSION $msi
+Run-Installer /i "$pwd\prior.msi"
+Test-Launch
+Run-Installer /i $msi
+if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
+Test-Launch
+if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
+Run-Installer /x $msi
+if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
