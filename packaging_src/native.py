@@ -74,7 +74,14 @@ def compliance():
     base.mkdir(parents=True, exist_ok=True)
     sha = read("git", "rev-parse", "HEAD")
     archive = base / "Field-source.zip"
-    run("git", "archive", "--format=zip", "-o", archive, sha)
+    # Make the matching source identical across OS, Git and zlib versions.
+    with zipfile.ZipFile(archive, "w") as z:
+        for line in read("git", "ls-tree", "-r", sha).splitlines():
+            mode, path = line.split("\t", 1)
+            info = zipfile.ZipInfo(path)
+            info.create_system = 3
+            info.external_attr = int(mode.split()[0], 8) << 16
+            z.writestr(info, Path(path).read_bytes())
     with zipfile.ZipFile(archive) as z:
         for path in read("git", "ls-files").splitlines():
             assert z.read(path) == subprocess.check_output(
@@ -130,7 +137,7 @@ def compliance():
     Path("out").mkdir(exist_ok=True)
     shutil.copy(archive, "out")
     version = os.environ["VERSION"]
-    Path(f"out/Field-version-{version}.txt").write_text(sha + "\n", encoding="ascii")
+    Path(f"out/Field-version-{version}.txt").write_bytes((sha + "\n").encode("ascii"))
 
 
 if __name__ == "__main__":

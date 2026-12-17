@@ -17,3 +17,8 @@ wheelhouse/
 build/
 dist/
 proof/
+out/
+.build-tools/
+*.msi
+*.wixpdb
+installer.log

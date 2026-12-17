@@ -90,7 +90,7 @@ jobs:
           python3 packaging_src/native.py audit out/Field.app
           cmp out/Field-source.zip out/Field.app/Contents/Resources/compliance/Field-source.zip
           uname -m
-          QT_QPA_PLATFORM=offscreen out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver
+          QT_QPA_PLATFORM=offscreen out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater
           test -s Field-live.png
   publish:
     needs: [plan, build, verify-mac]

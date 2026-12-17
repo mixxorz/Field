@@ -106,19 +106,32 @@ class UpdateTests(unittest.TestCase):
         d.channel = "nightly"
         d.checked(self.offer)
         self.assertIn("disabled", d.detail.text())
+        download = updates.download
         with patch.object(updates, "TRUSTED_KEY", self.pk), patch.object(
-            updates, "open_url", self.fetch
+            updates, "download", side_effect=lambda *args: download(*args, self.fetch)
         ), patch.object(updates, "handoff") as launch, patch.object(
             field.QMessageBox, "question", return_value=field.QMessageBox.Yes
         ):
-            stage = updates.download(self.offer, lambda n: None, self.pk, self.fetch)
-            self.addCleanup(shutil.rmtree, stage.path.parent)
-            d.ready(stage)
+            d.checked(self.offer)
+            d.primary.click()
+            for _ in range(200):
+                if not d.busy:
+                    break
+                QTest.qWait(10)
+            self.assertEqual(d.primary.text(), "Install & Restart")
+            self.addCleanup(shutil.rmtree, d.stage.path.parent)
             d.primary.click()
             self.assertIn("stop measurement", d.detail.text())
             w.stop()
             with patch.object(w, "log", object()):
                 d.primary.click()
+            with patch.object(
+                field.QMessageBox, "question", return_value=field.QMessageBox.Cancel
+            ):
+                d.primary.click()
+            self.assertFalse(d.busy)
+            with patch.object(w, "log", object()):
+                d.install("verified")
             launch.assert_not_called()
             d.primary.click()
             for _ in range(100):

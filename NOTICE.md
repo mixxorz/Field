@@ -11,7 +11,7 @@ to a 100 ms block ring with valid-duration warm-up. Fast/Slow use exponential
 squared-pressure integration. Field supplies a separate original Qt desktop shell,
 audio path, RTA, persistence and reporting. No OSM icons, fonts,
 Qt 5 project, ASC source or proprietary measurement application assets are linked.
-ASC provided a visual reference only. This project is independent of those products.
+ASC informed the visual design, nightly scheduling and update workflow. This project is independent of those products.
 
 This source distribution includes the preferred editable source, tests, startup
 and build scripts. Keep LICENSE, notices and modifications with copies. If conveying
@@ -22,13 +22,13 @@ alone does not provide Field's corresponding source. Local PyInstaller output is
 personal testing. Complete the platform-specific dependency and license audit before
 redistributing a frozen build.
 
-## Native launcher distribution
+## Offline distribution
 
-Field 0.7 packaging additions dated 2026-12-16 use GPL-3.0-or-later. Each native launcher package includes the source for the launcher and application, the OSM subset, license, notices, dependency pins and build workflows. See NIGHTLY.md. No third-party wheels, Qt files, Python interpreter, PyInstaller bootloader, fonts, recordings or proprietary assets are embedded in the nightly downloads. Launchers use system runtime facilities and install the runtime dependencies into a local virtual environment. The separate optional PyInstaller build is not uploaded.
+Field packaging and update changes dated 2026-12-17 use GPL-3.0-or-later. Each nightly includes the complete corresponding Field source, build workflows, OSM subset, notices and dependency pins in Field-source.zip. See NIGHTLY.md and legal/README.md for locations, dependency sources and rebuild instructions. Runtime licenses accompany the binaries under compliance. The packaged application includes the following components.
 
-## External packages installed separately by the user or launcher
 * PySide6 Essentials, Shiboken6 and Qt (Qt Company, community LGPLv3/GPL options).
 * NumPy and SciPy (BSD-3-Clause, plus bundled library notices including BLAS).
 * python-sounddevice (MIT), PortAudio (MIT-style), cffi (MIT), pycparser (BSD).
 * CPython (PSF), PyInstaller build tool (GPL with bootloader exception).
 See installed distribution metadata and bundled license directories for exact terms.
+* PyNaCl (Apache-2.0), libsodium (ISC), certifi (MPL-2.0 certificate bundle).
