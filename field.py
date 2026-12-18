@@ -319,7 +319,16 @@ class Field(QWidget):
         self.mode.setExpanding(False)
         for name in ("Split", "RTA", "Spectrogram", "Meters"):
             self.mode.addTab(name)
-        self.count = combo([f"{n}-up" for n in range(1, 7)], self.get("count", 2))
+        # The three-meter nightly interprets count as a zero-based combo index.
+        # Migrate early six-meter builds before repairing their unsafe index.
+        legacy = self.get("count", 2)
+        index = self.get("meterLayout", legacy)
+        if type(index) is not int or not 0 <= index < 6:
+            index = 2
+        if type(legacy) is not int or not 0 <= legacy < 3:
+            self.put("meterLayout", index)
+            self.put("count", 2)
+        self.count = combo([f"{n}-up" for n in range(1, 7)], index)
         self.count.setAccessibleName("SPL meter layout")
         self.count.setToolTip("SPL meter layout")
         self.run = button("Start", self.toggle, "primary")
@@ -598,7 +607,10 @@ class Field(QWidget):
         self.reset()
 
     def changeCount(self):
-        self.put("count", self.count.currentIndex())
+        index = self.count.currentIndex()
+        self.put("meterLayout", index)
+        if index < 3:
+            self.put("count", index)
         self.reset()
 
     def reset(self):

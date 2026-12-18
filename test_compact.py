@@ -46,6 +46,35 @@ class CompactTests(unittest.TestCase):
             ("1/6 oct", "Slow", 6),
         )
 
+    def test_layout_round_trip_with_three_meter_nightly(self):
+        for legacy in range(3):
+            self.settings.clear()
+            self.settings.setValue("count", str(legacy))
+            w = self.open()
+            self.assertEqual(len(w.engine.meters), legacy + 1)
+            w.band.setCurrentText("1/6 oct")
+            for n in (4, 5, 6):
+                w.count.setCurrentText(f"{n}-up")
+                self.assertEqual(w.get("count", 2), legacy)
+            w.close()
+            nightly = field.combo(["1-up", "2-up", "3-up"], w.get("count", 2))
+            self.assertEqual(nightly.currentIndex(), legacy)
+            self.settings.setValue("count", "1")  # Nightly selects 2-up.
+            w = self.open()
+            self.assertEqual(len(w.engine.meters), 6)
+            self.assertEqual(w.band.currentText(), "1/6 oct")
+            w.count.setCurrentText("3-up")
+            self.assertEqual(w.get("count", 2), 2)
+            w.close()
+
+    def test_repair_early_six_meter_profile(self):
+        self.settings.setValue("count", "5")
+        for _ in range(2):
+            w = self.open()
+            self.assertEqual(w.count.currentText(), "6-up")
+            self.assertEqual(w.get("count", 2), 2)
+            w.close()
+
     def test_layouts_and_decimal(self):
         w = self.open()
         self.assertEqual(w.count.currentText(), "3-up")
