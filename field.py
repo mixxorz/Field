@@ -482,8 +482,8 @@ class Field(QWidget):
         plots.addWidget(self.water, 1)
         plots.setSpacing(0)
         for controls in (self.rtaLine, line):
-            controls.setContentsMargins(12, 6, 12, 2)
-            controls.parentWidget().setFixedHeight(38)
+            controls.setContentsMargins(12, 8, 12, 2)
+            controls.parentWidget().setFixedHeight(40)
         layout.addWidget(self.panel, 1)
         self.footer = label("", size=12)
         self.clock = label("", orange, 12)
