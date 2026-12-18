@@ -10,6 +10,12 @@ gray = "#99999f"
 from spectrogram import raster, HOP_SECONDS, HOP_MS, frame_count
 
 
+def plot_area(widget):
+    # Leave half the 28 px arrow target above the grid and align both plots.
+    bottom = 22 if widget.height() < 180 else 30
+    return QRectF(72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom))
+
+
 class Plot(QWidget):
     def __init__(self, host):
         super().__init__()
@@ -39,9 +45,10 @@ class Plot(QWidget):
         e = a.engine
         o = a.opts
         compact = self.height() < 180
-        w, h = self.width() - 105, self.height() - (47 if compact else 65)
+        area = plot_area(self)
+        w, h = area.width(), area.height()
         p.fillRect(self.rect(), QColor("#101113"))
-        p.translate(72, 25 if compact else 35)
+        p.translate(area.topLeft())
         font = p.font()
         font.setPixelSize(12)
         p.setFont(font)
@@ -94,12 +101,6 @@ class Plot(QWidget):
         units = (
             "dB SPL" if o["Scale"] == "Calibrated" and e.offset is not None else "dBFS"
         )
-        label(
-            -39,
-            -16 if compact else -18,
-            units,
-            "#dedbd6",
-        )
         high = o["Top dBFS"] + cal
         span = o["Grid dB"] * 8
 
@@ -109,7 +110,14 @@ class Plot(QWidget):
         for i in range(9):
             line(0, i * h / 8, w, i * h / 8)
             if not i % (4 if h < 72 else 2 if h < 140 else 1):
-                label(-39, i * h / 8, f"{high-span*i/8:.0f}")
+                if i == 0:
+                    p.save()
+                    font.setPixelSize(11)
+                    p.setFont(font)
+                    label(-38, 0, f"{high:.0f} {units}", "#dedbd6")
+                    p.restore()
+                else:
+                    label(-39, i * h / 8, f"{high-span*i/8:.0f}")
         label(-39, h + (13 if compact else 15), "Hz", gray)
         for t in ticks:
             if t > top:
@@ -156,10 +164,12 @@ class Plot(QWidget):
             u = a.cursor * w
             i = np.argmin(abs(x - u))
             line(u, 0, u, h, "#dedbd6")
-            label(w / 2 - 45, -16 if compact else -18, f"{f[i]:.1f} Hz", "#dedbd6")
+            center = w - 108 if u < w / 2 else 108
+            p.fillRect(QRectF(center - 103, 3, 206, 22), QColor("#ed101113"))
+            label(center - 49, 14, f"{f[i]:.1f} Hz", "#dedbd6")
             label(
-                w / 2 + 45,
-                -16 if compact else -18,
+                center + 49,
+                14,
                 f"{db(e.avg[i])+cal:.1f} {units}",
                 orange,
             )
@@ -356,11 +366,7 @@ class HistoryPlot(QWidget):
         super().resizeEvent(event)
 
     def region(self):
-        if self.height() < 180:
-            return QRectF(
-                72, 25, max(1, self.width() - 105), max(1, self.height() - 47)
-            )
-        return QRectF(72, 35, max(1, self.width() - 105), max(1, self.height() - 65))
+        return plot_area(self)
 
     def mouseMoveEvent(self, event):
         self.pointer = (
@@ -523,8 +529,6 @@ class HistoryPlot(QWidget):
             p.restore()
         else:
             text(w / 2, area.center().y(), "Waiting for audio", gray, width=240)
-        header = 10 if self.height() < 180 else 16
-        text(33, header, "dBFS", "#dedbd6", 12)
         status = (
             "PAUSED"
             if self.frozen is not None
@@ -538,8 +542,6 @@ class HistoryPlot(QWidget):
                 )
             )
         )
-        if status in ("PAUSED", "REWIND"):
-            text(111, header, status, orange, 12, bold=True)
         for hz in [
             20,
             31.5,
@@ -593,6 +595,17 @@ class HistoryPlot(QWidget):
                 bold=newest,
             )
             line(area.left(), y, area.right(), y, "#4ad6d6d6")
+        # Level is encoded by color, distinct from the elapsed-time axis.
+        held = status in ("PAUSED", "REWIND")
+        width = 122 if held else 52
+        right = area.right() - 4
+        if self.pointer is not None and self.pointer.x() > right - width - 12:
+            right = area.left() + 40 + width
+        badge = QRectF(right - width, area.top() + 3, width, 22)
+        p.fillRect(badge, QColor("#ed101113"))
+        text(right - 26, badge.center().y(), "dBFS", "#dedbd6", 12)
+        if held:
+            text(right - 86, badge.center().y(), status, orange, 12, bold=True)
         if self.pointer is not None:
             reading = self.sample(self.pointer)
             if reading is not None:
