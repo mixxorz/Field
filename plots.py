@@ -16,6 +16,27 @@ def plot_area(widget):
     return QRectF(72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom))
 
 
+def unit_inset(p, area, units, move_right=False, status=""):
+    """Share the upper-left inset, clearing the spectrogram arrow targets."""
+    p.save()
+    font = p.font()
+    font.setPixelSize(12)
+    font.setBold(False)
+    p.setFont(font)
+    width = 60 + (70 if status else 0)
+    left = area.right() - width - 4 if move_right else area.left() + 28
+    box = QRectF(left, area.top() + 3, width, 22)
+    p.fillRect(box, QColor("#ed101113"))
+    p.setPen(QColor("#dedbd6"))
+    p.drawText(QRectF(left, box.top(), 60, 22), Qt.AlignCenter, units)
+    if status:
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(orange))
+        p.drawText(QRectF(left + 60, box.top(), 70, 22), Qt.AlignCenter, status)
+    p.restore()
+
+
 class Plot(QWidget):
     def __init__(self, host):
         super().__init__()
@@ -110,14 +131,7 @@ class Plot(QWidget):
         for i in range(9):
             line(0, i * h / 8, w, i * h / 8)
             if not i % (4 if h < 72 else 2 if h < 140 else 1):
-                if i == 0:
-                    p.save()
-                    font.setPixelSize(11)
-                    p.setFont(font)
-                    label(-38, 0, f"{high:.0f} {units}", "#dedbd6")
-                    p.restore()
-                else:
-                    label(-39, i * h / 8, f"{high-span*i/8:.0f}")
+                label(-39, i * h / 8, f"{high-span*i/8:.0f}")
         label(-39, h + (13 if compact else 15), "Hz", gray)
         for t in ticks:
             if t > top:
@@ -160,11 +174,13 @@ class Plot(QWidget):
             else:
                 trace(f, v, orange, o["Width"])
         p.restore()
-        if a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None:
+        hovering = a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None
+        unit_inset(p, QRectF(0, 0, w, h), units, hovering and a.cursor * w < 94)
+        if hovering:
             u = a.cursor * w
             i = np.argmin(abs(x - u))
             line(u, 0, u, h, "#dedbd6")
-            center = w - 108 if u < w / 2 else 108
+            center = w - 177 if u < w / 2 else 200
             p.fillRect(QRectF(center - 103, 3, 206, 22), QColor("#ed101113"))
             label(center - 49, 14, f"{f[i]:.1f} Hz", "#dedbd6")
             label(
@@ -221,6 +237,8 @@ class LevelArrow(QSlider):
                 self.x() + self.width(), self.y() + (28 - self.tip.height()) // 2
             )
             self.tip.raise_()
+        if active != self.tip.isVisible():
+            self.plot.update()
         self.tip.setVisible(active)
         self.update()
 
@@ -596,18 +614,16 @@ class HistoryPlot(QWidget):
             )
             line(area.left(), y, area.right(), y, "#4ad6d6d6")
         # Level is encoded by color, distinct from the elapsed-time axis.
-        held = status in ("PAUSED", "REWIND")
-        width = 122 if held else 52
-        right = area.right() - 4
-        # Keep the inset clear of the full hover readout, including its padding.
+        tips = [a.tip for a in self.bounds.values() if a.tip.isVisible()]
+        unit_inset(
+            p,
+            area,
+            "dBFS",
+            bool(tips)
+            or (self.pointer is not None and self.pointer.x() < area.left() + 162),
+            status if status in ("PAUSED", "REWIND") else "",
+        )
         readout_width = 286
-        if self.pointer is not None and self.pointer.x() + 10 + readout_width >= right - width:
-            right = area.left() + 40 + width
-        badge = QRectF(right - width, area.top() + 3, width, 22)
-        p.fillRect(badge, QColor("#ed101113"))
-        text(right - 26, badge.center().y(), "dBFS", "#dedbd6", 12)
-        if held:
-            text(right - 86, badge.center().y(), status, orange, 12, bold=True)
         if self.pointer is not None:
             reading = self.sample(self.pointer)
             if reading is not None:
@@ -615,8 +631,11 @@ class HistoryPlot(QWidget):
                 x, y = self.pointer.x(), self.pointer.y()
                 line(x, area.top(), x, area.bottom(), "#deffffff")
                 line(area.left(), y, area.right(), y, "#deffffff")
+                # A keyboard-focused arrow can still show its value during hover.
+                left = max([x + 10] + [tip.geometry().right() + 5 for tip in tips])
+                right = area.right() - (140 if tips else 5)
                 box = QRectF(
-                    min(x + 10, area.right() - readout_width - 5),
+                    min(left, right - readout_width),
                     max(y - 39, area.top() + 4),
                     readout_width,
                     30,
