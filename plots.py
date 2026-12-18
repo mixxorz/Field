@@ -538,14 +538,6 @@ class HistoryPlot(QWidget):
                 )
             )
         )
-        text(
-            w - 155,
-            header,
-            f"{spec.ppo} pts/oct   ·   80 ms hop   ·   16k Hann",
-            gray,
-            12,
-            width=290,
-        )
         if status in ("PAUSED", "REWIND"):
             text(111, header, status, orange, 12, bold=True)
         for hz in [
