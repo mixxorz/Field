@@ -144,13 +144,14 @@ class SpectrogramTests(unittest.TestCase):
                     app.processEvents()
                     img = plot.grab().toImage()
                     scale = img.devicePixelRatio()
+                    ink_top = int(w.water.region().top()) + 17
                     # Both corner captions have bright ink at a common height.
                     # Skip the crosshairs when sampling the rendered pixels.
                     for start in (82, plot.width() - 82):
                         ink = [
                             img.pixelColor(round(i * scale), round(j * scale)).green()
                             for i in range(start, start + 36)
-                            for j in range(31, 39)
+                            for j in range(ink_top, ink_top + 8)
                             if abs(i - x) > 2
                         ]
                         self.assertGreater(max(ink), 110)
@@ -172,11 +173,11 @@ class SpectrogramTests(unittest.TestCase):
                 return img.pixelColor(int(x * scale), int(y * scale)).red() > 75
 
             self.assertTrue(bright(8, 14))
-            self.assertGreater(sum(bright(19, y) for y in range(8, 21)), 8)
+            self.assertGreater(sum(bright(15, y) for y in range(8, 21)), 8)
             self.assertLess(sum(bright(8, y) for y in range(8, 21)), 6)
             self.assertEqual(arrow.width(), 28)
             self.assertEqual(arrow.height(), 28)
-            self.assertAlmostEqual(arrow.x() + 14, a.left())
+            self.assertEqual(arrow.x() + 8, a.left() + 4)
             self.assertIs(plot.childAt(arrow.x() + 3, arrow.y() + 4), arrow)
         self.assertLess(upper.y(), lower.y())
 
@@ -196,6 +197,10 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual((upper.value(), lower.value()), (10, -90))
         drag(lower, 85)
         self.assertEqual((upper.value(), lower.value()), (10, -150))
+        for arrow in (upper, lower):
+            self.assertTrue(a.contains(arrow.x() + 8, arrow.y() + 14))
+            self.assertTrue(a.contains(arrow.x() + 16, arrow.y() + 8))
+            self.assertTrue(a.contains(arrow.x() + 16, arrow.y() + 20))
         drag(upper, round(a.height()))
         self.assertEqual((upper.value(), lower.value()), (-149, -150))
         self.assertFalse(upper.geometry().intersects(lower.geometry()))

@@ -228,8 +228,10 @@ class LevelArrow(QSlider):
         area = self.plot.region()
         # Fixed 28 px separation at equal values keeps both targets reachable.
         delta = 0 if self.name == "Ceiling" else self.height()
-        cy = area.top() + delta + (10 - self.value()) * self.plot.travel() / 160
-        self.move(round(area.left()) - self.width() // 2, round(cy) - 14)
+        cy = area.top() + 7 + delta + (10 - self.value()) * self.plot.travel() / 160
+        # The tip at local x=8 sits 4 px inside the grid. Its base clears
+        # the unit text (15 px inset), even at the compact view's ceiling.
+        self.move(round(area.left()) - 4, round(cy) - 14)
         self.feedback()
 
     def feedback(self):
@@ -263,7 +265,7 @@ class LevelArrow(QSlider):
             )
         )
         p.setBrush(QColor(10, 11, 17, 130))
-        p.drawPolygon(QPolygonF([QPointF(20, 7.5), QPointF(8, 14), QPointF(20, 20.5)]))
+        p.drawPolygon(QPolygonF([QPointF(16, 8.5), QPointF(8, 14), QPointF(16, 19.5)]))
         p.end()
 
     def enterEvent(self, event):
@@ -365,7 +367,8 @@ class HistoryPlot(QWidget):
             arrow.valueChanged.connect(self.updateRange)
 
     def travel(self):
-        return max(1, self.region().height() - 28)
+        # Reserve the target separation plus 7 px at each vertical extreme.
+        return max(1, self.region().height() - 28 - 2 * 7)
 
     def constrain(self):
         floor, ceiling = self.bounds["Floor"], self.bounds["Ceiling"]
