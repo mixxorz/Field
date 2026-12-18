@@ -599,7 +599,9 @@ class HistoryPlot(QWidget):
         held = status in ("PAUSED", "REWIND")
         width = 122 if held else 52
         right = area.right() - 4
-        if self.pointer is not None and self.pointer.x() > right - width - 12:
+        # Keep the inset clear of the full hover readout, including its padding.
+        readout_width = 286
+        if self.pointer is not None and self.pointer.x() + 10 + readout_width >= right - width:
             right = area.left() + 40 + width
         badge = QRectF(right - width, area.top() + 3, width, 22)
         p.fillRect(badge, QColor("#ed101113"))
@@ -614,9 +616,9 @@ class HistoryPlot(QWidget):
                 line(x, area.top(), x, area.bottom(), "#deffffff")
                 line(area.left(), y, area.right(), y, "#deffffff")
                 box = QRectF(
-                    min(x + 10, area.right() - 291),
+                    min(x + 10, area.right() - readout_width - 5),
                     max(y - 39, area.top() + 4),
-                    286,
+                    readout_width,
                     30,
                 )
                 p.fillRect(box, QColor("#ea080809"))
@@ -625,5 +627,5 @@ class HistoryPlot(QWidget):
                     box.center().y(),
                     f"{freq:,.1f} Hz    ·    −{age:.2f} s    ·    {dbfs:.1f} dBFS",
                     "#ffffff",
-                    width=284,
+                    width=readout_width - 2,
                 )
