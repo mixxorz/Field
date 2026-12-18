@@ -16,24 +16,33 @@ def plot_area(widget):
     return QRectF(72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom))
 
 
-def unit_inset(p, area, units, move_right=False, status=""):
-    """Share the upper-left inset, clearing the spectrogram arrow targets."""
+def plot_caption(p, area, text, *, right=False, status=""):
+    """Anchor the ink as well as the box to the same corner margins."""
     p.save()
     font = p.font()
     font.setPixelSize(12)
     font.setBold(False)
     p.setFont(font)
-    width = 60 + (70 if status else 0)
-    left = area.right() - width - 4 if move_right else area.left() + 28
-    box = QRectF(left, area.top() + 3, width, 22)
-    p.fillRect(box, QColor("#ed101113"))
+    metrics = p.fontMetrics()
+    ink = metrics.tightBoundingRect(text)
+    height = metrics.tightBoundingRect("0").height()
+    margin, padding = 9, 6
+    # Allow for antialiasing at the horizontal glyph edges.
+    width = ink.width() + 2 * (padding - 1)
+    left = area.right() - margin - width if right else area.left() + margin
+    box = QRectF(left, area.top() + margin, width, height + 2 * padding)
+    baseline = box.top() + padding + height
+    p.fillRect(box, QColor("#101113"))
     p.setPen(QColor("#dedbd6"))
-    p.drawText(QRectF(left, box.top(), 60, 22), Qt.AlignCenter, units)
+    p.drawText(QPointF(left + padding - 1 - ink.left(), baseline), text)
     if status:
         font.setBold(True)
         p.setFont(font)
+        box.moveLeft(box.right())
+        box.setWidth(p.fontMetrics().horizontalAdvance(status) + 2 * padding)
+        p.fillRect(box, QColor("#101113"))
         p.setPen(QColor(orange))
-        p.drawText(QRectF(left + 60, box.top(), 70, 22), Qt.AlignCenter, status)
+        p.drawText(QPointF(box.left() + padding, baseline), status)
     p.restore()
 
 
@@ -174,21 +183,16 @@ class Plot(QWidget):
             else:
                 trace(f, v, orange, o["Width"])
         p.restore()
-        hovering = a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None
-        unit_inset(p, QRectF(0, 0, w, h), units, hovering and a.cursor * w < 94)
-        if hovering:
+        grid = QRectF(0, 0, w, h)
+        if a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None:
             u = a.cursor * w
             i = np.argmin(abs(x - u))
             line(u, 0, u, h, "#dedbd6")
-            center = w - 177 if u < w / 2 else 200
-            p.fillRect(QRectF(center - 103, 3, 206, 22), QColor("#ed101113"))
-            label(center - 49, 14, f"{f[i]:.1f} Hz", "#dedbd6")
-            label(
-                center + 49,
-                14,
-                f"{db(e.avg[i])+cal:.1f} {units}",
-                orange,
+            plot_caption(
+                p, grid, f"{f[i]:,.1f} Hz   ·   {db(e.avg[i])+cal:.1f} {units}",
+                right=True,
             )
+        plot_caption(p, grid, units)
 
 
 class LevelArrow(QSlider):
@@ -225,7 +229,7 @@ class LevelArrow(QSlider):
         # Fixed 28 px separation at equal values keeps both targets reachable.
         delta = 0 if self.name == "Ceiling" else self.height()
         cy = area.top() + delta + (10 - self.value()) * self.plot.travel() / 160
-        self.move(round(area.left()) - 4, round(cy) - 14)
+        self.move(round(area.left()) - self.width() // 2, round(cy) - 14)
         self.feedback()
 
     def feedback(self):
@@ -233,12 +237,12 @@ class LevelArrow(QSlider):
         if active:
             self.tip.setText(f"{self.name}   {self.value()} dBFS")
             self.tip.adjustSize()
-            self.tip.move(
-                self.x() + self.width(), self.y() + (28 - self.tip.height()) // 2
-            )
+            area = self.plot.region()
+            y = self.y() + (self.height() - self.tip.height()) // 2
+            # Clear the unit and pause/rewind captions near the top edge.
+            x = area.left() + 150 if y < area.top() + 34 else self.x() + self.width()
+            self.tip.move(round(x), y)
             self.tip.raise_()
-        if active != self.tip.isVisible():
-            self.plot.update()
         self.tip.setVisible(active)
         self.update()
 
@@ -613,17 +617,6 @@ class HistoryPlot(QWidget):
                 bold=newest,
             )
             line(area.left(), y, area.right(), y, "#4ad6d6d6")
-        # Level is encoded by color, distinct from the elapsed-time axis.
-        tips = [a.tip for a in self.bounds.values() if a.tip.isVisible()]
-        unit_inset(
-            p,
-            area,
-            "dBFS",
-            bool(tips)
-            or (self.pointer is not None and self.pointer.x() < area.left() + 162),
-            status if status in ("PAUSED", "REWIND") else "",
-        )
-        readout_width = 286
         if self.pointer is not None:
             reading = self.sample(self.pointer)
             if reading is not None:
@@ -631,20 +624,10 @@ class HistoryPlot(QWidget):
                 x, y = self.pointer.x(), self.pointer.y()
                 line(x, area.top(), x, area.bottom(), "#deffffff")
                 line(area.left(), y, area.right(), y, "#deffffff")
-                # A keyboard-focused arrow can still show its value during hover.
-                left = max([x + 10] + [tip.geometry().right() + 5 for tip in tips])
-                right = area.right() - (140 if tips else 5)
-                box = QRectF(
-                    min(left, right - readout_width),
-                    max(y - 39, area.top() + 4),
-                    readout_width,
-                    30,
+                plot_caption(
+                    p, area, f"{freq:,.1f} Hz   ·   −{age:.2f} s   ·   {dbfs:.1f} dBFS",
+                    right=True,
                 )
-                p.fillRect(box, QColor("#ea080809"))
-                text(
-                    box.center().x(),
-                    box.center().y(),
-                    f"{freq:,.1f} Hz    ·    −{age:.2f} s    ·    {dbfs:.1f} dBFS",
-                    "#ffffff",
-                    width=readout_width - 2,
-                )
+        plot_caption(
+            p, area, "dBFS", status=status if status in ("PAUSED", "REWIND") else ""
+        )

@@ -126,6 +126,35 @@ class SpectrogramTests(unittest.TestCase):
             (v.opts["Floor"], v.opts["Ceiling"], v.opts["History s"]), (-81, -12, 7)
         )
 
+    def test_split_cursor_captions_stay_in_opposite_corners(self):
+        w = self.openPlot()
+        w.mode.setCurrentIndex(0)
+        w.count.setCurrentIndex(5)
+        w.timer.stop()
+        for _ in range(45):
+            w.engine.feed(w.synthetic())
+        w.display()
+        for height in (540, 1080):
+            w.resize(960, height)
+            app.processEvents()
+            for plot in (w.rta, w.water):
+                for x in (124, 884):
+                    pos = QPoint(x, 29)
+                    QTest.mouseMove(w.windowHandle(), plot.mapTo(w, pos))
+                    app.processEvents()
+                    img = plot.grab().toImage()
+                    scale = img.devicePixelRatio()
+                    # Both corner captions have bright ink at a common height.
+                    # Skip the crosshairs when sampling the rendered pixels.
+                    for start in (82, plot.width() - 82):
+                        ink = [
+                            img.pixelColor(round(i * scale), round(j * scale)).green()
+                            for i in range(start, start + 36)
+                            for j in range(31, 39)
+                            if abs(i - x) > 2
+                        ]
+                        self.assertGreater(max(ink), 110)
+
     def test_split_arrows_at_rest_and_limits(self):
         w = self.openPlot()
         w.mode.setCurrentIndex(0)
@@ -147,7 +176,7 @@ class SpectrogramTests(unittest.TestCase):
             self.assertLess(sum(bright(8, y) for y in range(8, 21)), 6)
             self.assertEqual(arrow.width(), 28)
             self.assertEqual(arrow.height(), 28)
-            self.assertAlmostEqual(arrow.x() + 14, a.left() + 10)
+            self.assertAlmostEqual(arrow.x() + 14, a.left())
             self.assertIs(plot.childAt(arrow.x() + 3, arrow.y() + 4), arrow)
         self.assertLess(upper.y(), lower.y())
 
