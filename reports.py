@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import csv, json, time
+import csv, json, time, os, shutil, tempfile
+from pathlib import Path
 from datetime import datetime, timezone
 import numpy as np
 from PySide6.QtWidgets import *
@@ -8,7 +9,7 @@ from PySide6.QtCore import *
 from controls import DecimalInput
 from plots import orange, gray
 
-colors = [orange, "#41bdff", "#71ddaa"]
+colors = [orange, "#41bdff", "#71ddaa", "#cba4ff", "#ff9cb2", "#f1d35b"]
 
 
 def stamp(t):
@@ -24,15 +25,58 @@ def title(spec):
     )
 
 
+def session_title(meta):
+    fields = (meta.get(k, "").strip() for k in ("event", "venue", "operator"))
+    return "    ·    ".join(filter(None, fields)) or "Session report"
+
+
+def finalize(source, destination, event, venue, operator):
+    """Rewrite only the header. Keep the flushed capture until a durable copy exists."""
+    source, destination = Path(source), Path(destination)
+
+    def copy(out):
+        with source.open("rb") as original:
+            meta = json.loads(original.readline())
+            meta.update(
+                event=event.strip(), venue=venue.strip(), operator=operator.strip()
+            )
+            out.write((json.dumps(meta, ensure_ascii=False) + "\n").encode())
+            shutil.copyfileobj(original, out)
+        out.flush()
+        os.fsync(out.fileno())
+
+    if destination == source:
+        tmp = tempfile.NamedTemporaryFile(dir=source.parent, delete=False)
+        path = Path(tmp.name)
+        try:
+            with tmp:
+                copy(tmp)
+            path.replace(source)
+        finally:
+            path.unlink(missing_ok=True)
+    else:
+        # Exclusive creation also covers a collision after the file picker closes.
+        with destination.open("xb") as out:
+            try:
+                copy(out)
+            except Exception:
+                out.close()
+                destination.unlink(missing_ok=True)
+                raise
+        source.unlink()
+
+
 class Log:
     def __init__(self, path, metadata):
         self.path = path
         self.file = open(path, "x", encoding="utf8", buffering=1)
         self.meta = metadata
         self.write(metadata)
+        self.hasRows = False
 
     def write(self, row):
         self.file.write(json.dumps(row, allow_nan=False, ensure_ascii=False) + "\n")
+        self.hasRows = True
 
     def add(self, t, e):
         values = [
@@ -65,7 +109,7 @@ def read(path):
         rows = [json.loads(s) for s in f if s.endswith("\n")]
     if not rows:
         raise ValueError("No samples in session")
-    if not 1 <= len(meta["labels"]) <= 3 or not all(
+    if not 1 <= len(meta["labels"]) <= 6 or not all(
         len(row) == 6 and np.isfinite(row[0]) for row in rows
     ):
         raise ValueError("Invalid session")
@@ -162,7 +206,13 @@ class Chart(QWidget):
             font.setPixelSize(size)
             p.setFont(font)
             p.setPen(QColor(c))
-            p.drawText(int(x), int(y), str(t))
+            p.drawText(
+                int(x),
+                int(y),
+                p.fontMetrics().elidedText(
+                    str(t), Qt.ElideRight, max(1, int(w - x - 4))
+                ),
+            )
 
         def line(x, y, X, Y, c="#2a2a2e", width=1):
             p.setPen(QPen(QColor(c), width))
@@ -172,7 +222,7 @@ class Chart(QWidget):
         label(
             20,
             29,
-            m["event"] + "    ·    " + m["venue"] + "    ·    " + m["operator"],
+            session_title(m),
             orange,
             18,
         )
@@ -227,7 +277,7 @@ class Chart(QWidget):
             pad = max(0.001 if fmt == ".3f" else 1, (maximum - minimum) * 0.1)
             lo, hi = minimum - pad, maximum + pad
             y = lambda v: pos + 33 + (hi - v) / (hi - lo) * (step - 60)
-            for v in [lo, (hi + lo) / 2, hi]:
+            for v in ([lo, hi] if step < 100 else [lo, (hi + lo) / 2, hi]):
                 line(65, y(v), w - 45, y(v))
                 label(8, y(v) + 4, f"{v:{fmt}}", gray, 12)
             if limit != None and m["units"][i] == "dB SPL" and lo < limit < hi:
@@ -260,21 +310,23 @@ class Report(QDialog):
     def __init__(self, host, path):
         super().__init__(host)
         self.setWindowTitle("Field    ·    Session report")
-        self.resize(1160, 850)
+        self.resize(
+            QSize(1160, 850).boundedTo(self.screen().availableSize() - QSize(8, 40))
+        )
         self.path = path
         self.meta, self.all = read(path)
         self.chart = Chart()
-        self.chart.setMinimumSize(940, 500)
+        self.chart.setMinimumSize(800, 140 + 96 * len(self.meta["labels"]))
         self.chart.meta = self.meta
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         layout.addLayout(bar)
         layout.setContentsMargins(16, 12, 16, 16)
-        bar.setSpacing(8)
-        heading = QLabel("Session report")
+        bar.setSpacing(5)
+        self.heading = heading = QLabel("Session report")
         heading.setStyleSheet("font-size:17px;font-weight:600")
         bar.addWidget(heading)
-        bar.addSpacing(22)
+        bar.addSpacing(2)
         bar.addWidget(QLabel("Range (s)"))
         duration = max(0.1, self.all[-1][0] - self.all[0][0])
         self.bounds = []
@@ -305,10 +357,15 @@ class Report(QDialog):
             )
             bar.addWidget(btn)
             btn.clicked.connect(fn)
-        layout.addWidget(self.chart, 1)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.chart)
+        layout.addWidget(scroll, 1)
         self.events = QPlainTextEdit()
         self.events.setReadOnly(True)
-        self.events.setMaximumHeight(86)
+        self.events.setMinimumHeight(40)
+        self.events.setMaximumHeight(74)
         layout.addWidget(self.events)
         self.apply()
         self.follow = QTimer(self)
@@ -318,6 +375,11 @@ class Report(QDialog):
             self.setWindowTitle("Field    ·    Live history · change range to pause")
             for control in self.bounds:
                 control.valueChanged.connect(self.pause)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.heading.setVisible(self.width() >= 1100)
+        self.events.setMaximumHeight(46 if self.height() < 630 else 86)
 
     def pause(self):
         self.follow.stop()

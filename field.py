@@ -6,7 +6,7 @@ from PySide6.QtWidgets import *
 from PySide6.QtCore import *
 from PySide6.QtGui import *
 from engine import Engine, Meter, db
-from reports import Report, Log, title, colors, stamp
+from reports import Report, Log, title, colors, stamp, finalize
 from plots import Plot, HistoryPlot, orange
 from spectrogram import DEFAULT_LEVELS, MAX_HISTORY
 
@@ -17,6 +17,73 @@ except (ImportError, OSError):
 
 from update_ui import SoftwareUpdates
 from controls import STYLE, Selector, IntegerInput, DecimalInput
+
+
+class Reading(QLabel):
+    """Fixed cells keep the decimal and each digit stationary, including with fallback fonts."""
+
+    family = None
+
+    @classmethod
+    def loadFont(cls):
+        try:
+            if getattr(__loader__, "archive", None):
+                data = __loader__.get_data("fonts/KodeMono.ttf")
+            else:
+                data = (
+                    Path(__file__).resolve().parent / "fonts/KodeMono.ttf"
+                ).read_bytes()
+            faces = QFontDatabase.applicationFontFamilies(
+                QFontDatabase.addApplicationFontFromData(data)
+            )
+            if "Kode Mono" in faces:
+                return "Kode Mono"
+        except OSError:
+            pass
+        return QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
+
+    def __init__(self):
+        super().__init__("—")
+        if Reading.family is None:
+            Reading.family = self.loadFont()
+        self.ink = "#dedbd6"
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+
+    def sizeDigits(self, size, dose):
+        self.dose = dose
+        self.digits = QFont(self.family)
+        self.digits.setPixelSize(size)
+        self.digits.setWeight(QFont.DemiBold)
+        self.setMaximumHeight(QFontMetrics(self.digits).height() + 2)
+        self.setMinimumHeight(min(30, self.maximumHeight()))
+        self.updateGeometry()
+
+    def sizeHint(self):
+        return QSize(50, self.maximumHeight())
+
+    def cells(self):
+        metrics = QFontMetricsF(self.digits)
+        step = max(metrics.horizontalAdvance(c) for c in "0123456789.-")
+        value = self.text()
+        left, point, right = value.partition(".")
+        # Reserve four whole positions (including sign) and one or three decimals.
+        decimal = self.width() / 2 + (0 if self.dose else step)
+        start = (
+            decimal - len(left) * step
+            if point
+            else (self.width() - (len(value) - 1) * step) / 2
+        )
+        return [(c, start + i * step) for i, c in enumerate(value)]
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self.digits)
+        painter.setPen(QColor(self.ink))
+        metrics = painter.fontMetrics()
+        baseline = (self.height() + metrics.ascent() - metrics.descent()) // 2
+        for c, x in self.cells():
+            painter.drawText(round(x - metrics.horizontalAdvance(c) / 2), baseline, c)
+        painter.end()
 
 
 class Mark(QWidget):
@@ -51,14 +118,12 @@ def populate(bar, *widgets):
 
 
 defaults = {
-    "RTA window": ["Detailed", "Quick"],
     "Axis": ["Log", "Third octave", "Linear"],
     "Style": ["Bars", "Line"],
     "Scale": ["Calibrated", "Digital"],
     "Width": (2, 1, 6),
     "Grid dB": (10, 3, 15),
     "Top dBFS": (0, -80, 30),
-    "Target shift": (-40, -150, 100),
     "History s": (4, 1, MAX_HISTORY),
 }
 
@@ -98,7 +163,7 @@ def form(host, name, fields):
     dialog.setMinimumWidth(420)
     layout = QFormLayout(dialog)
     layout.setContentsMargins(22, 18, 22, 20)
-    layout.setVerticalSpacing(12)
+    layout.setVerticalSpacing(6)
     layout.setHorizontalSpacing(24)
     layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
     layout.addRow(label(name, "#f0eee9", 18))
@@ -115,24 +180,7 @@ def form(host, name, fields):
         else:
             control = QLineEdit(v)
             control.setMaxLength(48)
-        if k == "RTA window":
-            control.setAccessibleName("RTA window")
-            layout.addRow(k, control)
-            layout.addRow(
-                QLabel("Quick responds sooner. Detailed separates nearby low tones.")
-            )
-        elif k == "History s":
-            # Keep the original settings key for existing profiles.
-            layout.addRow(label("Spectrogram", "#f0eee9", 15))
-            control.setSuffix(" s")
-            control.setAccessibleName("History duration in seconds")
-            layout.addRow("History duration", control)
-            layout.addRow(
-                QLabel(
-                    f"1 to {MAX_HISTORY} seconds  ·  Older rows stay blank until filled"
-                )
-            )
-        elif k:
+        if k:
             layout.addRow(k, control)
         else:
             layout.addRow(control)
@@ -145,8 +193,29 @@ def form(host, name, fields):
             layout.setRowVisible(controls["Exposure"], exposure)
             layout.setRowVisible(controls["Weighting"], not exposure)
             layout.setRowVisible(controls["Leq window (minutes)"], response == "Leq")
+            for key in ("Level colors", "Warning", "High"):
+                layout.setRowVisible(controls[key], not exposure)
+            validate()
             dialog.adjustSize()
 
+        def validate():
+            enabled = controls["Level colors"].currentIndex() == 1
+            warning, high = controls["Warning"], controls["High"]
+            for spin in (warning, high):
+                spin.setEnabled(enabled)
+            valid = (
+                not enabled
+                or controls["Response"].currentText() in ("NIOSH", "OSHA PEL")
+                or warning.value() < high.value()
+            )
+            ok.button(QDialogButtonBox.Ok).setEnabled(valid)
+            error.setVisible(not valid)
+
+        error = label("Warning must be below High.", "#ff5c5c", 12)
+        layout.addRow(error)
+        controls["Level colors"].currentIndexChanged.connect(validate)
+        controls["Warning"].valueChanged.connect(validate)
+        controls["High"].valueChanged.connect(validate)
         controls["Response"].currentTextChanged.connect(adapt)
         adapt(controls["Response"].currentText())
     if "Reference or offset (dB)" in controls:
@@ -203,7 +272,9 @@ class Field(QWidget):
     def __init__(self, demo=False):
         super().__init__()
         self.setWindowTitle("Field   /   Sound level & spectrum")
-        self.resize(1320, 900)
+        self.resize(
+            QSize(1320, 900).boundedTo(self.screen().availableSize() - QSize(8, 40))
+        )
         self.settings = QSettings(
             QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
         )
@@ -211,8 +282,6 @@ class Field(QWidget):
         self.stream = None
         self.log = None
         self.cursor = None
-        self.target = None
-        self.correction = None
         self.rng = np.random.default_rng(21)
         self.opts = {k: v[0] for k, v in defaults.items()}
         old = self.get("plot", {})
@@ -226,17 +295,21 @@ class Field(QWidget):
         self.opts.update(Floor=lo, Ceiling=hi)
         if old != self.opts:
             self.put("plot", self.opts)
-        self.specs = self.get(
-            "slots", [["A", "Slow", 15], ["A", "Leq", 15], ["A", "Leq", 60]]
-        )
-        self.traces = self.get("traces", [])
-        target = self.get("target", None)
-        if target is not None:
-            self.target = np.array(target)
+        initial = [
+            ["A", "Slow", 15],
+            ["A", "Leq", 15],
+            ["A", "Leq", 60],
+            ["C", "Fast", 15],
+            ["C", "Peak", 15],
+            ["Z", "Slow", 15],
+        ]
+        saved = self.get("slots", [])
+        self.specs = saved + initial[len(saved) :]
+        self.levelColors = self.get("levelColors", {})
         layout = QVBoxLayout(self)
         self.setObjectName("workspace")
-        layout.setContentsMargins(16, 10, 16, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(5)
         self.record = button("●   Record", self.startlog)
         self.note = button("Add note", self.annotate)
         self.note.hide()
@@ -246,41 +319,62 @@ class Field(QWidget):
         self.mode.setExpanding(False)
         for name in ("Split", "RTA", "Spectrogram", "Meters"):
             self.mode.addTab(name)
-        self.count = combo(["1-up", "2-up", "3-up"], self.get("count", 2))
+        # The three-meter nightly interprets count as a zero-based combo index.
+        # Migrate early six-meter builds before repairing their unsafe index.
+        legacy = self.get("count", 2)
+        index = self.get("meterLayout", legacy)
+        if type(index) is not int or not 0 <= index < 6:
+            index = 2
+        if type(legacy) is not int or not 0 <= legacy < 3:
+            self.put("meterLayout", index)
+            self.put("count", 2)
+        self.count = combo([f"{n}-up" for n in range(1, 7)], index)
         self.count.setAccessibleName("SPL meter layout")
         self.count.setToolTip("SPL meter layout")
         self.run = button("Start", self.toggle, "primary")
         self.status = label("STOPPED", "#aaaeb6", 12)
-        self.updateButton = button("Updates")
-        self.updateButton.setAccessibleName("Check for Updates")
         self.updater = SoftwareUpdates(self)
-        self.updateButton.clicked.connect(self.updater.open_panel)
+        self.menuButton = button("•••")
+        self.menuButton.setAccessibleName("Main menu")
+        self.menuButton.setToolTip("Main menu")
+        menu = QMenu(self.menuButton)
+        self.reportAction = menu.addAction("Reports")
+        self.reportAction.triggered.connect(self.reports)
+        self.alarmAction = menu.addAction("Recording alarm…")
+        self.alarmAction.triggered.connect(self.configureAlarm)
+        menu.addSeparator()
+        self.updateAction = menu.addAction("Check for Updates")
+        self.updateAction.triggered.connect(self.updater.open_panel)
+        menu.addSeparator()
+        self.closeAction = menu.addAction("Close")
+        self.closeAction.setMenuRole(QAction.NoRole)
+        self.closeAction.triggered.connect(self.close)
+        self.menuButton.setMenu(menu)
         top = row(
             layout,
             Mark(),
-            label("FIELD   ", "#f1efec", 19),
+            label("FIELD", "#f1efec", 19),
             self.mode,
             None,
             self.status,
             self.run,
             self.note,
             self.record,
-            button("Reports", self.reports),
-            self.updateButton,
+            self.menuButton,
         )
-        top.setSpacing(10)
+        top.setSpacing(5)
         self.device = combo([])
         self.device.setMaximumWidth(360)
         self.device.currentTextChanged.connect(self.device.setToolTip)
-        self.device.setMinimumWidth(206)
+        self.device.setMinimumWidth(160)
         self.device.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.device.setMinimumContentsLength(23)
+        self.device.setMinimumContentsLength(15)
         self.ch = combo([])
         self.rateLabel = label("", "#a6abb3", 12)
         self.badge = label("", orange, 12)
         self.cal = button("Calibrate", self.calibrate)
         self.overload = button("No clip", self.clearclip)
-        self.overload.setMinimumWidth(112)
+        self.overload.setStyleSheet("padding:5px 3px;color:#ff5c5c")
         self.resetBtn = button("Reset", self.reset)
         self.refresh = button("Refresh", lambda: self.scan(True))
         populate(
@@ -298,49 +392,46 @@ class Field(QWidget):
             self.resetBtn,
         )
         self.cards = []
-        self.meterline = QHBoxLayout()
-        layout.addLayout(self.meterline)
-        for i in range(3):
+        self.compact = False
+        self.meterline = QGridLayout()
+        layout.addLayout(self.meterline, 1)
+        for i in range(6):
             frame = QFrame()
             frame.setObjectName("card")
-            box = QVBoxLayout(frame)
-            box.setContentsMargins(16, 7, 16, 12)
-            box.setSpacing(5)
+            box = QGridLayout(frame)
+            box.setContentsMargins(10, 3, 10, 7)
+            box.setSpacing(2)
             cfg = button("", lambda checked=False, i=i: self.configure(i), "metric")
             cfg.setToolTip(f"Configure meter {i+1}")
             mx = button("Max  —", lambda checked=False, i=i: self.resetmax(i))
             mx.setToolTip("Reset maximum")
-            row(box, cfg, None, mx)
-            number = label("—", "#dedbd6", 66)
+            mx.setMinimumWidth(100)
+
+            number = Reading()
             number.setAlignment(Qt.AlignCenter)
-            box.addStretch()
-            box.addWidget(number)
-            box.addStretch()
+
             fill = QProgressBar()
             fill.setTextVisible(False)
             fill.setStyleSheet("QProgressBar::chunk{background:" + colors[i] + "}")
             detail = label("", "#aaafb7", 12)
+            # The previous layout's full Leq text must not widen a compact card
+            # while Qt is moving the six widgets into their new grid positions.
+            detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             detail.setAlignment(Qt.AlignCenter)
-            box.addWidget(detail)
-            box.addSpacing(3)
-            box.addWidget(fill)
+
             self.cards.append((frame, cfg, mx, number, fill, detail))
-            self.meterline.addWidget(frame, 1)
+            self.meterline.addWidget(frame, i // 3, i % 3)
         self.panel = QWidget()
         self.panel.setStyleSheet(".QWidget {background:transparent}")
         plots = QVBoxLayout(self.panel)
         plots.setContentsMargins(0, 0, 0, 0)
         self.band = combo(
             ["1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct", "1 oct"],
-            self.get("band", 2),
+            self.get("band", 1),
         )
         self.avg = combo(["Fast", "Slow", "None"], self.get("avg", 0))
-        self.live = button("Live", role="toggle")
-        self.live.setCheckable(True)
-        self.live.setChecked(True)
-        self.capture = button("Capture", self.snap)
-        self.library = button("Traces", self.manage)
-        self.curves = button("Curves", self.curve)
+        self.band.setAccessibleName("Banding")
+        self.avg.setAccessibleName("Averaging")
         self.rtaLine = section(plots)
         self.spectrumTitle = label("RTA  ", "#f1efec", 15)
         self.settingsBtn = button("Graph settings", self.graph)
@@ -350,11 +441,7 @@ class Field(QWidget):
             self.band,
             label("Average", size=12),
             self.avg,
-            self.live,
             None,
-            self.capture,
-            self.library,
-            self.curves,
             self.settingsBtn,
         )
         self.rta = Plot(self)
@@ -363,7 +450,6 @@ class Field(QWidget):
         self.timeline = QFrame()
         self.timeline.setObjectName("section")
         line = QHBoxLayout(self.timeline)
-        line.setContentsMargins(12, 6, 12, 6)
         self.seek = QSlider(Qt.Horizontal)
         self.seek.setInvertedAppearance(True)
         self.seek.setRange(0, 0)
@@ -378,7 +464,6 @@ class Field(QWidget):
         self.seek.setAccessibleName("Spectrogram history")
         self.seek.setMaximumWidth(340)
         self.specSettings = button("Graph settings", self.graph)
-        self.specCurves = button("Curves", self.curve)
         populate(
             line,
             label("Spectrogram  ", "#f1efec", 15),
@@ -388,22 +473,20 @@ class Field(QWidget):
             label("History", size=12),
             self.seek,
             button("Latest", self.latest),
-            button("Save PNG", self.saveSpectrum),
-            self.specCurves,
             self.specSettings,
         )
         self.divider = QWidget()
-        self.divider.setFixedHeight(10)
+        self.divider.setFixedHeight(5)
         plots.addWidget(self.divider)
         plots.addWidget(self.timeline)
         plots.addWidget(self.water, 1)
         plots.setSpacing(0)
-        self.rtaLine.parentWidget().setFixedHeight(42)
-        self.timeline.setFixedHeight(42)
+        for controls in (self.rtaLine, line):
+            controls.setContentsMargins(12, 8, 12, 2)
+            controls.parentWidget().setFixedHeight(40)
         layout.addWidget(self.panel, 1)
         self.footer = label("", size=12)
         self.clock = label("", orange, 12)
-        self.clock.setMinimumWidth(330)
         self.clock.setAlignment(Qt.AlignRight)
         row(layout, self.footer, None, self.clock)
         self.timer = QTimer(self)
@@ -425,6 +508,10 @@ class Field(QWidget):
         return json.loads(self.settings.value(k, json.dumps(d)))
 
     def put(self, k, v):
+        if k == "plot":
+            old = self.get(k, {})
+            if "Target shift" in old:
+                v = {**v, "Target shift": old["Target shift"]}
         self.settings.setValue(k, json.dumps(v))
         self.settings.sync()
 
@@ -500,7 +587,6 @@ class Field(QWidget):
             else 0
         )
         self.ch.blockSignals(False)
-        self.correction = None
         self.change()
 
     def change(self):
@@ -510,8 +596,6 @@ class Field(QWidget):
         self.profile = "profile/" + self.ident
         self.volatile = self.device.currentIndex() in self.ambiguous
         self.tempOffset = None
-        correction = self.get("mic/" + self.ident, None) if not self.volatile else None
-        self.correction = None if correction is None else np.array(correction)
         if self.index != None:
             if not self.volatile:
                 self.put(self.channelkey, self.ch.currentIndex())
@@ -521,7 +605,10 @@ class Field(QWidget):
         self.reset()
 
     def changeCount(self):
-        self.put("count", self.count.currentIndex())
+        index = self.count.currentIndex()
+        self.put("meterLayout", index)
+        if index < 3:
+            self.put("count", index)
         self.reset()
 
     def reset(self):
@@ -553,14 +640,6 @@ class Field(QWidget):
         self.engine.bands([48, 24, 12, 6, 3, 1][self.band.currentIndex()])
         self.update()
 
-    def saveSpectrum(self):
-        img = self.water.grab()
-        path = QFileDialog.getSaveFileName(
-            self, "Save spectrogram", "Spectrogram.png", "PNG (*.png)"
-        )[0]
-        if path and not img.save(path, "PNG"):
-            self.warn("Could not write image.")
-
     def latest(self):
         self.hold.setChecked(False)
         self.seek.setValue(0)
@@ -575,27 +654,97 @@ class Field(QWidget):
 
     def view(self):
         idx = self.mode.currentIndex()
-        self.panel.setVisible(idx != 3)
+        self.layout().setStretch(2, 1 if idx == 3 else 0)
+        self.layout().setStretch(3, 0 if idx == 3 else 1)
         self.rta.setVisible(idx in (0, 1))
         self.water.setVisible(idx in (0, 2))
         self.divider.setVisible(idx == 0)
         self.timeline.setVisible(idx in (0, 2))
         self.rtaLine.parentWidget().setVisible(idx != 2)
         self.specSettings.setVisible(idx == 2)
-        self.specCurves.setVisible(idx == 2)
-        for i, (frame, cfg, mx, num, *_) in enumerate(self.cards):
+        count = len(self.engine.meters)
+        columns = 2 if count == 4 else min(3, count)
+        self.compact = count > 3 and idx != 3
+        for i, (frame, cfg, mx, num, fill, detail) in enumerate(self.cards):
+            self.meterline.removeWidget(frame)
+            if i < count:
+                self.meterline.addWidget(frame, i // columns, i % columns)
+            box = frame.layout()
+            for widget in (cfg, mx, num, fill, detail):
+                box.removeWidget(widget)
+            if self.compact:
+                box.setContentsMargins(7, 0, 7, 2)
+                box.setSpacing(1)
+                cfg.setStyleSheet("font-size:13px;padding:1px 2px")
+                mx.setStyleSheet("padding:1px 2px")
+                box.addWidget(cfg, 0, 0, Qt.AlignLeft)
+                box.addWidget(mx, 1, 0, Qt.AlignLeft)
+                box.setColumnMinimumWidth(0, 130)
+                box.setColumnStretch(1, 1)
+                box.addWidget(num, 0, 1)
+                box.addWidget(detail, 1, 1)
+            else:
+                box.setColumnMinimumWidth(0, 0)
+                box.setColumnStretch(1, 0)
+                box.setContentsMargins(10, 3, 10, 7)
+                box.setSpacing(2)
+                cfg.setStyleSheet("")
+                mx.setStyleSheet("")
+                box.addWidget(cfg, 0, 0, Qt.AlignLeft)
+                box.addWidget(mx, 0, 1, Qt.AlignRight)
+                box.addWidget(num, 1, 0, 1, 2)
+                box.addWidget(detail, 2, 0, 1, 2)
+            box.addWidget(fill, 2 if self.compact else 3, 0, 1, 2)
+        for col in range(3):
+            self.meterline.setColumnStretch(col, int(col < columns))
+        for i, (frame, cfg, *_) in enumerate(self.cards):
             frame.setVisible(i < len(self.engine.meters))
             cfg.setText(title(self.specs[i]) + "   ▾")
-            num.setStyleSheet(
-                "color:#dedbd6;font-weight:600;font-size:"
-                + str(
-                    (102 if len(self.engine.meters) == 3 else 134) if idx == 3 else 62
-                )
-                + "px"
+        self.sizeMeters()
+        self.panel.setVisible(idx != 3)
+        if idx == 3 and getattr(self, "graphPanel", None):
+            self.graphPanel.close()
+        self.display()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sizeMeters()
+
+    def sizeMeters(self):
+        count = len(self.engine.meters)
+        full = self.mode.currentIndex() == 3
+        for i, (_, _, _, num, *_) in enumerate(self.cards):
+            dose = self.specs[i][1] in ("NIOSH", "OSHA PEL")
+            columns = 2 if count == 4 else min(count, 3)
+            width = self.width() // columns - (175 if self.compact else 36)
+            size = min(
+                (
+                    134
+                    if full
+                    else 30 if self.compact else 36 if self.height() < 640 else 62
+                ),
+                max(20, int(width / (5.8 if dose else 4.1))),
             )
+            num.sizeDigits(size, dose)
+
+    def colorKey(self, i):
+        return f"{i}/{'dBFS' if self.offset is None else 'dB SPL'}"
 
     def configure(self, i):
         c, m, n = self.specs[i]
+        key = self.colorKey(i)
+        digital = self.offset is None
+        pair = self.levelColors.get(key)
+        low, high = pair or ((-18, -6) if digital else (85, 100))
+
+        def threshold(value):
+            control = DecimalInput()
+            control.setDecimals(1)
+            control.setRange(*((-200, 30) if digital else (0, 220)))
+            control.setSuffix(" dBFS" if digital else " dB SPL")
+            control.setValue(value)
+            return control
+
         modes = ["Slow", "Fast", "Peak", "Leq", "NIOSH", "OSHA PEL"]
         opts = form(
             self,
@@ -605,15 +754,25 @@ class Field(QWidget):
                 "Weighting": combo(list("ACZ"), "ACZ".index(c)),
                 "Leq window (minutes)": (n, 1, 120),
                 "Exposure": QLabel("A Slow only · estimate"),
+                "Level colors": combo(["Off", "On"], int(bool(pair))),
+                "Warning": threshold(low),
+                "High": threshold(high),
             },
         )
         if opts:
+            if opts["Response"] not in ("NIOSH", "OSHA PEL"):
+                if opts["Level colors"] == "On":
+                    self.levelColors[key] = [opts["Warning"], opts["High"]]
+                else:
+                    self.levelColors.pop(key, None)
+                self.put("levelColors", self.levelColors)
             self.specs[i] = [
                 opts["Weighting"],
                 opts["Response"],
                 opts["Leq window (minutes)"],
             ]
-            self.engine.meters[i] = Meter(self.specs[i])
+            if self.specs[i] != [c, m, n]:
+                self.engine.meters[i] = Meter(self.specs[i])
             self.put("slots", self.specs)
             self.view()
             self.display()
@@ -718,14 +877,14 @@ class Field(QWidget):
         self.reset()
 
     def stop(self):
-        if self.log:
-            self.endlog()
         self.timer.stop()
         if self.stream:
             self.stream.close()
             self.stream = None
         self.run.setText("Start")
         self.status.setText("STOPPED")
+        if self.log:
+            self.endlog()
 
     def toggle(self):
         if self.timer.isActive():
@@ -891,8 +1050,6 @@ class Field(QWidget):
         self.engine = Engine(
             self.rate, self.offset, self.specs[: self.count.currentIndex() + 1]
         )
-        if self.opts["RTA window"] == "Quick":
-            self.engine.set_window(True)
         self.configureHistory()
         self.reband()
 
@@ -900,7 +1057,7 @@ class Field(QWidget):
         average = self.avg.currentText()
         tail = None
         if len(x) != self.engine.n:
-            packet = self.engine.packetize(x, average, self.correction)
+            packet = self.engine.packetize(x, average, None)
             if packet is None:
                 return
             x, tail = packet
@@ -909,7 +1066,7 @@ class Field(QWidget):
             self.gap(t, "Overload recovery")
             self.engine.clipped = latch
         self.last = t
-        self.engine.feed(x, average, self.correction, tail=tail)
+        self.engine.feed(x, average, None, tail=tail)
         if self.log and t >= self.logStart:
             self.log.add(t, self.engine)
 
@@ -924,8 +1081,9 @@ class Field(QWidget):
         e = self.engine
         self.overload.setVisible(bool(e.clipped))
         self.overload.setText("Clip · Clear")
-        self.overload.setStyleSheet("color:#ff5c5c" if e.clipped else "")
-        for m, (_, cfg, mx, num, fill, detail) in zip(e.meters, self.cards):
+        for i, (m, (_, cfg, mx, num, fill, detail)) in enumerate(
+            zip(e.meters, self.cards)
+        ):
             v = e.preview.get((m.curve, m.mode), m.value)
             u = self.units(m)
             dose = u == "%"
@@ -940,13 +1098,18 @@ class Field(QWidget):
             )
             limit = self.log.meta["limit"] if self.log else None
             alarm = u == "dB SPL" and limit != None and v != None and v >= limit
-            if num.property("alarm") != alarm:
-                num.setProperty("alarm", alarm)
-                num.setStyleSheet(
-                    num.styleSheet().replace("#dedbd6", "#ff5c5c")
-                    if alarm
-                    else num.styleSheet().replace("#ff5c5c", "#dedbd6")
-                )
+            pair = self.levelColors.get(self.colorKey(i))
+            ink = "#dedbd6"
+            if pair and not dose and v is not None:
+                if v >= pair[1]:
+                    ink = "#ff5c5c"
+                elif v >= pair[0]:
+                    ink = "#ffc04d"
+            if alarm:
+                ink = "#ff5c5c"
+            if num.ink != ink:
+                num.ink = ink
+                num.update()
             high = max(m.maximum, m.preview_maximum)
             mx.setText("Max  " + (f"{high:.1f}" if np.isfinite(high) else "—"))
             fill.setValue(
@@ -968,24 +1131,23 @@ class Field(QWidget):
                     if len(m.window.data) < m.window.capacity
                     else "Rolling window"
                 )
-            detail.setText(u + ("    ·    " + text if dose or m.mode == "Leq" else ""))
+            if self.compact:
+                if text.startswith("Filling"):
+                    text = f"Filling {k//60:02}:{k%60:02}"
+                elif text == "Calibration required":
+                    text = "Calibrate first"
+            separator = " · " if self.compact else "    ·    "
+            detail.setText(u + (separator + text if dose or m.mode == "Leq" else ""))
         prior = getattr(self, "lastTicks", 0)
         frames = e.spectrogram.sequence
         self.seek.setMaximum(max(0, len(e.spectrogram.frames) - 1))
         if self.seek.value() and frames > prior:
             self.seek.setValue(self.seek.value() + frames - prior)
         self.lastTicks = frames
-        self.capture.setEnabled(e.avg is not None)
         self.footer.setText(
-            (
-                "Synthetic input    ·    125 Hz + 1 kHz    ·    250 Hz – 8 kHz sweep"
-                if self.index == None
-                else "Input "
-                + str(self.index)
-                + "   ·   Verify calibration after gain changes"
-            )
-            + ("     /     Mic correction on" if self.correction is not None else "")
-            + ("     /     Target on" if self.target is not None else "")
+            "Synthetic input   ·   125 Hz + 1 kHz   ·   250 Hz – 8 kHz sweep"
+            if self.index is None
+            else ""
         )
         self.clock.setText(
             ("●   RECORDING     " if self.log else "")
@@ -998,256 +1160,92 @@ class Field(QWidget):
             self.water.update()
 
     def graph(self):
-        fields = {
-            k: (
-                combo(v, v.index(self.opts[k]))
-                if isinstance(v, list)
-                else (self.opts[k], *v[1:])
-            )
-            for k, v in defaults.items()
-        }
-        opts = form(self, "Graph settings", fields)
-        if opts:
-            if opts["RTA window"] != self.opts["RTA window"]:
-                self.engine.set_window(opts["RTA window"] == "Quick")
-                self.capture.setEnabled(False)
-            self.opts.update(opts)
-            self.put("plot", self.opts)
-            self.water.update()
-            self.rta.update()
-
-    def snap(self):
-        if self.engine.avg is None:
+        if getattr(self, "graphPanel", None) is not None:
+            self.graphPanel.raise_()
+            self.graphPanel.activateWindow()
             return
-        f = self.engine.centers.copy()
-        v = db(self.engine.avg)
-        name, ok = QInputDialog.getText(
-            self, "Capture", "Trace name", text="Trace " + str(len(self.traces) + 1)
-        )
-        if ok:
-            self.addtrace(name, f, v)
+        panel = self.graphPanel = QDialog(self, Qt.Tool)
+        panel.setWindowTitle("Graph settings")
+        panel.setAttribute(Qt.WA_DeleteOnClose)
+        panel.finished.connect(lambda _: setattr(self, "graphPanel", None))
+        layout = QGridLayout(panel)
+        for i, (key, choices) in enumerate(defaults.items()):
+            title = "History duration" if key == "History s" else key
+            value = self.opts[key]
+            if isinstance(choices, list):
+                ctrl = combo(choices, choices.index(value))
+                signal = ctrl.currentTextChanged
+            else:
+                ctrl = IntegerInput()
+                ctrl.setRange(*choices[1:])
+                ctrl.setValue(value)
+                if key == "History s":
+                    ctrl.setSuffix(" s")
+                signal = ctrl.valueChanged
+            ctrl.setAccessibleName(title)
+            signal.connect(lambda v, k=key: self.graphChanged(k, v))
+            row, col = divmod(i, 4)
+            layout.addWidget(QLabel(title), row * 2, col)
+            layout.addWidget(ctrl, row * 2 + 1, col)
+        done = button("Done", panel.accept, "primary")
+        done.setAutoDefault(False)
+        layout.addWidget(done, 3, 3)
+        panel.adjustSize()
+        panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
+        panel.show()
 
-    def addtrace(self, name, f, v):
-        self.traces.append(
-            dict(
-                name=name,
-                f=list(map(float, f)),
-                v=list(map(float, v)),
-                show=True,
-                shift=0,
-                color=["#2c9dff", "#d285ff", "#56dcb4", "#ff6464"][
-                    len(self.traces) % 4
-                ],
-            )
-        )
-        self.put("traces", self.traces)
-        self.update()
-
-    def loadpairs(self):
-        path = QFileDialog.getOpenFileName(self, "Frequency (Hz), level (dB)")[0]
-        if not path:
+    def graphChanged(self, key, value):
+        if value == self.opts[key]:
             return
-        pairs = []
-        try:
-            for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
-                try:
-                    f, v = map(float, line.replace(",", " ").split()[:2])
-                except ValueError:
-                    continue
-                if (
-                    not np.isfinite(f + v)
-                    or f <= 0
-                    or abs(v) > 300
-                    or pairs
-                    and f <= pairs[-1][0]
-                ):
-                    raise ValueError("Expected ascending positive Hz and finite dB.")
-                pairs.append((f, v))
-            if len(pairs) < 2:
-                raise ValueError("Need two or more frequency and level pairs.")
-            return np.array(pairs).T
-        except Exception as err:
-            self.warn(err)
+        self.opts[key] = value
+        self.put("plot", self.opts)
+        self.water.update()
+        self.rta.update()
 
-    def curve(self):
-        choices = [
-            "Load target",
-            "Cinema X · approximate",
-            "Clear target",
-            "Load mic correction",
-            "Clear mic correction",
-        ]
-        name, ok = QInputDialog.getItem(
+    def sessionsFolder(self):
+        return (
+            Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))
+            / "Field Sessions"
+        )
+
+    def configureAlarm(self):
+        if self.log:
+            return
+        limit, accepted = QInputDialog.getInt(
             self,
-            "Curves",
-            "RTA and spectrogram · additive dB correction",
-            choices,
+            "Recording alarm",
+            "Shared limit in dB SPL (0 = off)\nOnly calibrated recordings use this alarm.",
+            self.get("alarm", 0),
             0,
-            False,
+            160,
         )
-        if not ok:
-            return
-        idx = choices.index(name)
-        if idx in [0, 3]:
-            pairs = self.loadpairs()
-            if pairs is None:
-                return
-        if idx == 0:
-            self.target = pairs
-        elif idx == 1:
-            self.target = np.array([[20, 50, 2000, 10000, 20000], [-8, 0, 0, -7, -13]])
-        elif idx == 2:
-            self.target = None
-        else:
-            self.correction = pairs if idx == 3 else None
-            if not self.volatile:
-                self.put(
-                    "mic/" + self.ident,
-                    None if self.correction is None else self.correction.tolist(),
-                )
-            self.configureHistory()
-            self.reband()
-        self.put("target", None if self.target is None else self.target.tolist())
-        self.display()
-
-    def manage(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Trace library")
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.addWidget(label("Trace library", "#f1efec", 18))
-        lst = QListWidget()
-        lst.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        layout.addWidget(lst)
-
-        def redraw():
-            lst.clear()
-            for i, t in enumerate(self.traces):
-                item = QListWidgetItem(
-                    ("●  " if t["show"] else "○  ")
-                    + t["name"]
-                    + f"    {t['shift']:+g} dB"
-                )
-                item.setForeground(QColor(t["color"]))
-                lst.addItem(item)
-            self.put("traces", self.traces)
-            self.update()
-
-        def action(name):
-            ids = sorted([lst.row(it) for it in lst.selectedItems()])
-            if name == "Average shown":
-                ids = [i for i, t in enumerate(self.traces) if t["show"]]
-                if len(ids) < 2:
-                    return self.warn("Show two or more traces.")
-            if name == "Import":
-                vals = self.loadpairs()
-                if vals is not None:
-                    self.addtrace("Imported", *vals)
-            elif ids:
-                t = self.traces[ids[0]]
-                if name == "Edit":
-                    opts = form(
-                        dialog,
-                        "Trace",
-                        {"Name": t["name"], "Offset dB": (t["shift"], -150, 150)},
-                    )
-                    if opts:
-                        t.update(name=opts["Name"], shift=opts["Offset dB"])
-                if name == "Toggle":
-                    for i in ids:
-                        self.traces[i]["show"] = not self.traces[i]["show"]
-                if name == "Delete":
-                    for i in ids[::-1]:
-                        self.traces.pop(i)
-                if name == "Average shown":
-                    f = t["f"]
-                    traces = [self.traces[i] for i in ids]
-                    if any(tr["f"] != f for tr in traces):
-                        return self.warn("Match banding first.")
-                    method, ok = QInputDialog.getItem(
-                        dialog,
-                        "Spatial average",
-                        "Average shown traces",
-                        ["Power", "Decibel"],
-                        0,
-                        False,
-                    )
-                    if not ok:
-                        return
-                    vals = np.array([tr["v"] for tr in traces])
-                    self.addtrace(
-                        method + " mean",
-                        f,
-                        (
-                            db(np.mean(10 ** (vals / 10), axis=0))
-                            if method == "Power"
-                            else vals.mean(axis=0)
-                        ),
-                    )
-                if name == "Export":
-                    path = QFileDialog.getSaveFileName(dialog, "Export", "Trace.csv")[0]
-                    if path:
-                        try:
-                            np.savetxt(
-                                path,
-                                np.array([t["f"], t["v"]]).T,
-                                delimiter=",",
-                                header="Hz,dBFS",
-                            )
-                        except OSError as exc:
-                            self.warn(exc)
-            redraw()
-
-        row(
-            layout,
-            *[
-                button(n, lambda checked=False, n=n: action(n))
-                for n in [
-                    "Toggle",
-                    "Edit",
-                    "Average shown",
-                    "Import",
-                    "Export",
-                    "Delete",
-                ]
-            ],
-        )
-        redraw()
-        dialog.exec()
+        if accepted:
+            self.put("alarm", limit)
 
     def startlog(self):
         if self.log:
             return self.endlog()
         if not self.timer.isActive():
-            return self.warn("Start the input before recording.")
-        opts = form(
-            self,
-            "New session",
-            {
-                "Event": "Sound check",
-                "Venue": "",
-                "Operator": "",
-                "Alarm dB SPL (0 = off)": (0, 0, 160),
-            },
-        )
-        if not opts:
-            return
-        path = QFileDialog.getSaveFileName(
-            self,
-            "New session file",
-            time.strftime("Field-%Y%m%d-%H%M%S.field"),
-            "Field (*.field)",
-        )[0]
-        if not path:
-            return
-        if not path.lower().endswith(".field"):
-            path += ".field"
+            self.toggle()
+            if not self.timer.isActive():
+                return
         try:
-            self.begin(path, *opts.values())
+            folder = self.sessionsFolder()
+            folder.mkdir(parents=True, exist_ok=True)
+            name = time.strftime("Field-%Y%m%d-%H%M%S")
+            attempt = 0
+            while True:
+                suffix = f"-{attempt}" if attempt else ""
+                path = folder / (name + suffix + ".field")
+                try:
+                    self.begin(path, "", "", "", self.get("alarm", 0), automatic=True)
+                    return
+                except FileExistsError:
+                    attempt += 1
         except (OSError, ValueError) as exc:
-            self.warn(exc)
+            self.warn(f"Could not start recording: {exc}")
 
-    def begin(self, path, event, venue, operator, limit):
+    def begin(self, path, event, venue, operator, limit, *, automatic=False):
         if self.log or not self.timer.isActive():
             raise ValueError("Start input first")
         meta = dict(
@@ -1270,6 +1268,10 @@ class Field(QWidget):
         )
         self.logStart = time.time()
         self.log = Log(path, meta)
+        self.log.automatic = automatic
+        if automatic:
+            self.put("lastSession", str(path))
+        self.record.setToolTip(str(path))
         self.lock(True)
         self.display()
 
@@ -1284,7 +1286,8 @@ class Field(QWidget):
             *[card[1] for card in self.cards],
         ]:
             w.setEnabled(not r)
-        self.record.setText("■   End log" if r else "●   Record")
+        self.alarmAction.setEnabled(not r)
+        self.record.setText("■   End" if r else "●   Record")
         self.record.setObjectName("active" if r else "")
         self.record.setStyleSheet("color:#ff5c5c" if r else "")
         self.note.setVisible(r)
@@ -1298,18 +1301,84 @@ class Field(QWidget):
         log = self.log
         self.log = None
         self.lock(False)
+        self.record.setToolTip("")
+        self.display()
         try:
+            if not log.hasRows:
+                log.event(self.logStart, "Ended before first complete reading")
             log.close()
         except OSError as exc:
-            self.warn("Session close failed: " + str(exc))
-        self.display()
+            self.warn(f"Session close failed: {exc}\nCheck {log.path}")
+            return
+        if log.automatic:
+            self.finishSession(Path(log.path))
+
+    def finishSession(self, source):
+        # Capture is already a complete, reopenable .field file before any prompt.
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Recording stopped")
+        dialog.setFixedWidth(490)
+        layout = QFormLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.addRow(label("Recording stopped", "#f0eee9", 18))
+        details = [QLineEdit() for _ in range(3)]
+        for name, edit in zip(("Name", "Venue", "Operator"), details):
+            edit.setMaxLength(48)
+            edit.setPlaceholderText("Optional")
+            layout.addRow(name, edit)
+        location = label(
+            f"Captured in {source}\nKeep original or close to leave this file unchanged.",
+            size=12,
+        )
+        location.setWordWrap(True)
+        location.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addRow(location)
+        buttons = QDialogButtonBox()
+        keep = buttons.addButton("Keep original", QDialogButtonBox.RejectRole)
+        browse = buttons.addButton("Save as…", QDialogButtonBox.ActionRole)
+        save = buttons.addButton("Save", QDialogButtonBox.AcceptRole)
+        save.setObjectName("primary")
+        save.setDefault(True)
+        layout.addRow(buttons)
+        keep.clicked.connect(dialog.reject)
+
+        def write(destination):
+            try:
+                finalize(source, destination, *(edit.text() for edit in details))
+            except (OSError, ValueError) as exc:
+                self.warn(
+                    f"Could not finalize the session: {exc}\nOriginal capture: {source}"
+                )
+                return
+            self.put("lastSession", str(destination))
+            dialog.accept()
+
+        def choose():
+            path = QFileDialog.getSaveFileName(
+                dialog,
+                "Save recording as",
+                str(source),
+                "Field (*.field)",
+                options=QFileDialog.DontConfirmOverwrite,
+            )[0]
+            if path:
+                write(
+                    Path(path if path.lower().endswith(".field") else path + ".field")
+                )
+
+        save.clicked.connect(lambda: write(source))
+        browse.clicked.connect(choose)
+        dialog.exec()
 
     def reports(self):
         path = (
             self.log.path
             if self.log
             else QFileDialog.getOpenFileName(
-                self, "Open session", "", "Field (*.field);;All files (*)"
+                self,
+                "Open session",
+                self.get("lastSession", str(self.sessionsFolder())),
+                "Field (*.field);;All files (*)",
             )[0]
         )
         if path:
@@ -1319,6 +1388,19 @@ class Field(QWidget):
                 self.warn(err)
 
     def closeEvent(self, event):
+        if self.log and self.log.automatic:
+            if (
+                QMessageBox.question(
+                    self,
+                    "Recording in progress",
+                    "End recording and close Field?\nThe capture will be kept even if you skip session details.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                event.ignore()
+                return
         self.stop()
         event.accept()
 
@@ -1353,6 +1435,14 @@ def main():
 
         def verify():
             try:
+                number = w.cards[0][3]
+                assert (
+                    Reading.family == "Kode Mono"
+                    and QFontInfo(number.digits).family() == "Kode Mono"
+                )
+                assert (
+                    Path(__file__).resolve().parent / "fonts/OFL.txt"
+                ).is_file() or getattr(__loader__, "archive", None)
                 if use_qt_icon:
                     assert not w.windowIcon().pixmap(32).isNull(), "Missing Field icon"
                 if sys.platform == "win32" and app.platformName() == "windows":

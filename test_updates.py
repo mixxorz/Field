@@ -100,7 +100,7 @@ class UpdateTests(unittest.TestCase):
         w = field.Field(True)
         self.addCleanup(w.close)
         w.show()
-        w.updateButton.click()
+        w.updateAction.trigger()
         d = w.updater
         self.assertTrue(d.isVisible())
         d.channel = "nightly"
@@ -148,7 +148,7 @@ class UpdateTests(unittest.TestCase):
         with patch.object(
             updates, "check", side_effect=[ValueError("offline"), self.offer]
         ):
-            w.updateButton.click()
+            w.updateAction.trigger()
             for expected in ("Retry", "Check Again"):
                 for _ in range(100):
                     if not d.busy:

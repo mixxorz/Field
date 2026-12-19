@@ -2,8 +2,7 @@
 import unittest
 from unittest.mock import patch
 import numpy as np
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialogButtonBox, QComboBox
+from PySide6.QtWidgets import QPushButton, QComboBox
 from test_field import app, tmp, tone
 from pathlib import Path
 import field
@@ -135,26 +134,33 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(rows[-1][1][0], rows[-1][1][1])
         self.assertAlmostEqual(rows[-1][1][0], w.engine.meters[1].maximum, places=5)
 
-    def test_quick_settings(self):
+    def test_fixed_window(self):
+        for rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
+            e = Engine(rate, None, [["A", "Fast", 1]])
+            self.assertEqual(e.size, 16384)
+            self.assertEqual(e.packet, rate // 50)
+            self.assertEqual(e.spectrogram.hop, round(rate * 0.08))
+            for i in range(6):
+                e.feed(tone(rate))
+            self.assertEqual(e.ticks, 6)
+            self.assertEqual(
+                e.spectrogram.sequence, 1 + (6 * e.n - 16384) // e.spectrogram.hop
+            )
+            np.testing.assert_allclose(e.buffer, np.tile(tone(rate), 6)[-16384:])
+            self.assertAlmostEqual(db(e.avg.sum()), -23.01, delta=0.06)
+        w = field.Field(True)
+        w.put("plot", {**w.opts, "RTA window": "Quick"})
+        w.close()
         w = field.Field(True)
         self.addCleanup(w.close)
-        old = w.engine.size
-        history = w.engine.spectrogram
-
-        def select():
-            d = app.activeModalWidget()
-            ctrl = next(
-                c
-                for c in d.findChildren(QComboBox)
-                if c.accessibleName() == "RTA window"
-            )
-            ctrl.setCurrentText("Quick")
-            d.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
-
-        QTimer.singleShot(0, select)
+        self.assertEqual(w.engine.size, 16384)
+        self.assertNotIn("RTA window", w.opts)
         w.settingsBtn.click()
-        self.assertEqual(w.engine.size, old // 4)
-        self.assertIs(history, w.engine.spectrogram)
-        self.assertEqual(w.get("plot", {})["RTA window"], "Quick")
-        w.opts["RTA window"] = "Detailed"
-        w.put("plot", w.opts)
+        self.assertFalse(
+            any(
+                c.accessibleName() == "RTA window"
+                for c in w.graphPanel.findChildren(QComboBox)
+            )
+        )
+        w.graphPanel.findChild(QPushButton).click()
+        self.assertIsNone(w.graphPanel)

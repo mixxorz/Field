@@ -32,3 +32,10 @@ Field packaging and update changes dated 2026-12-17 use GPL-3.0-or-later. Each n
 * CPython (PSF), PyInstaller build tool (GPL with bootloader exception).
 See installed distribution metadata and bundled license directories for exact terms.
 * PyNaCl (Apache-2.0), libsodium (ISC), certifi (MPL-2.0 certificate bundle).
+
+Meter numerals use Kode Mono, Copyright 2023 The Kode Mono Project Authors
+(https://github.com/isaozler/kode-mono), under the SIL Open Font License 1.1.
+The full license is in fonts/OFL.txt. Field bundles the unmodified variable
+font from [Google Fonts](https://github.com/google/fonts/tree/909667d11fe41a8384294d064950c48c53904d27/ofl/kodemono),
+renamed from KodeMono[ROND,wdth,wght].ttf to KodeMono.ttf.
+SHA-256 bd7b11b37524e03e270c7a1726f08cc52cb17e8ebc3f664f9d323dfd9277b311.

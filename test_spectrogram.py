@@ -126,6 +126,36 @@ class SpectrogramTests(unittest.TestCase):
             (v.opts["Floor"], v.opts["Ceiling"], v.opts["History s"]), (-81, -12, 7)
         )
 
+    def test_split_cursor_captions_stay_in_opposite_corners(self):
+        w = self.openPlot()
+        w.mode.setCurrentIndex(0)
+        w.count.setCurrentIndex(5)
+        w.timer.stop()
+        for _ in range(45):
+            w.engine.feed(w.synthetic())
+        w.display()
+        for height in (540, 1080):
+            w.resize(960, height)
+            app.processEvents()
+            for plot in (w.rta, w.water):
+                for x in (124, 884):
+                    pos = QPoint(x, 29)
+                    QTest.mouseMove(w.windowHandle(), plot.mapTo(w, pos))
+                    app.processEvents()
+                    img = plot.grab().toImage()
+                    scale = img.devicePixelRatio()
+                    ink_top = int(w.water.region().top()) + 17
+                    # Both corner captions have bright ink at a common height.
+                    # Skip the crosshairs when sampling the rendered pixels.
+                    for start in (82, plot.width() - 82):
+                        ink = [
+                            img.pixelColor(round(i * scale), round(j * scale)).green()
+                            for i in range(start, start + 36)
+                            for j in range(ink_top, ink_top + 8)
+                            if abs(i - x) > 2
+                        ]
+                        self.assertGreater(max(ink), 110)
+
     def test_split_arrows_at_rest_and_limits(self):
         w = self.openPlot()
         w.mode.setCurrentIndex(0)
@@ -143,11 +173,11 @@ class SpectrogramTests(unittest.TestCase):
                 return img.pixelColor(int(x * scale), int(y * scale)).red() > 75
 
             self.assertTrue(bright(8, 14))
-            self.assertGreater(sum(bright(19, y) for y in range(8, 21)), 8)
+            self.assertGreater(sum(bright(15, y) for y in range(8, 21)), 8)
             self.assertLess(sum(bright(8, y) for y in range(8, 21)), 6)
             self.assertEqual(arrow.width(), 28)
             self.assertEqual(arrow.height(), 28)
-            self.assertAlmostEqual(arrow.x() + 14, a.left() + 10)
+            self.assertEqual(arrow.x() + 8, a.left() + 4)
             self.assertIs(plot.childAt(arrow.x() + 3, arrow.y() + 4), arrow)
         self.assertLess(upper.y(), lower.y())
 
@@ -167,6 +197,10 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual((upper.value(), lower.value()), (10, -90))
         drag(lower, 85)
         self.assertEqual((upper.value(), lower.value()), (10, -150))
+        for arrow in (upper, lower):
+            self.assertTrue(a.contains(arrow.x() + 8, arrow.y() + 14))
+            self.assertTrue(a.contains(arrow.x() + 16, arrow.y() + 8))
+            self.assertTrue(a.contains(arrow.x() + 16, arrow.y() + 20))
         drag(upper, round(a.height()))
         self.assertEqual((upper.value(), lower.value()), (-149, -150))
         self.assertFalse(upper.geometry().intersects(lower.geometry()))
@@ -174,30 +208,28 @@ class SpectrogramTests(unittest.TestCase):
         app.processEvents()
         self.assertFalse(upper.tip.isVisible() or lower.tip.isVisible())
 
-    def duration(self, w, seconds, accept=True):
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QSpinBox, QDialogButtonBox
+    def duration(self, w, seconds, partial=False):
+        from PySide6.QtWidgets import QSpinBox, QPushButton
 
-        values = []
-
-        def edit():
-            dialog = app.activeModalWidget()
-            spin = next(
-                x
-                for x in dialog.findChildren(QSpinBox)
-                if x.accessibleName() == "History duration in seconds"
-            )
-            values.append((spin.minimum(), spin.maximum(), spin.suffix()))
-            spin.setValue(seconds)
-            box = dialog.findChild(QDialogButtonBox)
-            box.button(
-                QDialogButtonBox.Ok if accept else QDialogButtonBox.Cancel
-            ).click()
-
-        QTimer.singleShot(10, edit)
         (w.specSettings if w.mode.currentIndex() == 2 else w.settingsBtn).click()
+        dialog = w.graphPanel
+        spin = next(
+            x
+            for x in dialog.findChildren(QSpinBox)
+            if x.accessibleName() == "History duration"
+        )
+        self.assertEqual(
+            (spin.minimum(), spin.maximum(), spin.suffix()), (1, 300, " s")
+        )
+        if partial:
+            spin.clear()
+        else:
+            spin.setValue(seconds)
+            self.assertEqual(w.get("plot", {})["History s"], seconds)
         app.processEvents()
-        self.assertEqual(values, [(1, 300, " s")])
+        self.assertTrue(dialog.isVisible())
+        dialog.findChild(QPushButton).click()
+        app.processEvents()
 
     def test_history_dialog_pause_rewind_and_reopen(self):
         w = self.openPlot()
@@ -224,7 +256,7 @@ class SpectrogramTests(unittest.TestCase):
         spec.frames.extend([np.full(len(spec.centers), -140)] * 4000)
         spec.sequence += 4000
         w.display()
-        self.duration(w, 300, False)
+        self.duration(w, 300, partial=True)
         self.assertEqual(w.opts["History s"], 12)
         self.assertEqual(plot.grab().toImage(), before)
         self.duration(w, 300)
@@ -237,6 +269,23 @@ class SpectrogramTests(unittest.TestCase):
         reopened = self.openPlot()
         self.assertEqual(reopened.opts["History s"], 300)
         self.assertEqual(len(reopened.water.visible()[3]), 0)
+
+    def test_incremental_history_matches_full_render(self):
+        w = self.openPlot()
+        w.resize(960, 540)
+        plot = w.water
+        for frames in (16, 1, 2, 50, 1, 4):
+            for _ in range(frames):
+                w.engine.feed(w.synthetic())
+            w.display()
+            incremental = plot.grab().toImage()
+            plot.cacheKey = None
+            self.assertEqual(incremental, plot.grab().toImage())
+        for offset in (10, 8, 0):
+            w.seek.setValue(offset)
+            incremental = plot.grab().toImage()
+            plot.cacheKey = None
+            self.assertEqual(incremental, plot.grab().toImage())
 
     def test_history_pixels_and_age(self):
         w = self.openPlot()
@@ -292,6 +341,8 @@ class SpectrogramTests(unittest.TestCase):
 
     def test_render_orientation_scroll_and_inspection(self):
         w = Field(True)
+        # Use a fixed viewport regardless of the headless runner's screen size.
+        w.resize(960, 540)
         w.show()
         w.mode.setCurrentIndex(2)
         app.processEvents()
@@ -313,7 +364,12 @@ class SpectrogramTests(unittest.TestCase):
             w.display()
 
         def red(img, f, age):
-            return img.pixelColor(pixel(f, age).toPoint()).red()
+            # A narrow band may land either side of the rounded x coordinate.
+            # Keep the exact row so the time/scroll assertion stays pixel precise.
+            point = (pixel(f, age) * img.devicePixelRatio()).toPoint()
+            return max(
+                img.pixelColor(point.x() + dx, point.y()).red() for dx in (-1, 0, 1)
+            )
 
         blocks(400, 25)
         blocks(3200, 20)

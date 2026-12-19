@@ -28,7 +28,7 @@ elif arch or os.environ.get("FIELD_ICON_COMPOSER"):
 
 a = Analysis(
     ["field.py"],
-    datas=extras + [("LICENSE", "."), ("NOTICE.md", ".")],
+    datas=extras + [("fonts/KodeMono.ttf", "fonts"), ("fonts/OFL.txt", "fonts"), ("LICENSE", "."), ("NOTICE.md", ".")],
     excludes=["scipy.datasets", "scipy.io.matlab.tests", "pytest", "tkinter"],
 )
 # The Windows wheel includes ASIO and foreign-architecture DLLs we do not use.
