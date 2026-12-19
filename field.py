@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import sys, queue, time, json, hashlib
+import sys, queue, time, json, hashlib, threading
 from pathlib import Path
 import numpy as np
 from PySide6.QtWidgets import *
@@ -268,6 +268,57 @@ def calibration(ref, level, over):
     return result
 
 
+class InputPackets(queue.Queue):
+    """One callback target per stream. Never call Qt from the audio thread."""
+
+    def __init__(self, ch, rate):
+        super().__init__(160)  # retain 3.2 seconds across UI stalls
+        self.ch = ch
+        self.rate = rate
+        self.arrived = time.monotonic()
+        self.origin = None
+        self.sequence = 0
+        self.retired = False
+
+    def callback(self, data, frames, timing, status):
+        if self.retired:
+            return
+        if self.origin is None:
+            self.origin = time.time() - timing.currentTime
+        self.arrived = time.monotonic()
+        self.sequence += 1
+        timestamp = (
+            self.origin + timing.inputBufferAdcTime + frames / self.rate
+            if timing.inputBufferAdcTime > 0
+            else time.time()
+        )
+        try:
+            self.put_nowait(
+                (timestamp, channel(data, self.ch), bool(status), self.sequence)
+            )
+        except queue.Full:
+            pass
+
+
+class InputShutdown(threading.Thread):
+    """Release the native input without waiting for CoreAudio on Qt's thread."""
+
+    def __init__(self, stream):
+        super().__init__(name="Field input shutdown")
+        self.stream = stream
+        self.error = None
+
+    def run(self):
+        try:
+            try:
+                if hasattr(self.stream, "abort"):
+                    self.stream.abort()
+            finally:
+                self.stream.close()
+        except Exception as exc:
+            self.error = str(exc)
+
+
 class Field(QWidget):
     def __init__(self, demo=False):
         super().__init__()
@@ -280,6 +331,12 @@ class Field(QWidget):
         )
         self.demo = demo
         self.stream = None
+        self.shutdown = None
+        self.refreshPending = False
+        self.exitPending = False
+        self.shutdownTimer = QTimer(self)
+        self.shutdownTimer.setInterval(25)
+        self.shutdownTimer.timeout.connect(self.finishShutdown)
         self.log = None
         self.cursor = None
         self.rng = np.random.default_rng(21)
@@ -520,6 +577,9 @@ class Field(QWidget):
 
     def scan(self, refresh=False):
         self.stop()
+        if self.shutdown:
+            self.refreshPending = True
+            return
         self.device.blockSignals(True)
         self.device.clear()
         if sd:
@@ -570,6 +630,7 @@ class Field(QWidget):
         self.select()
 
     def select(self):
+        self.refreshPending = False
         self.stop()
         self.index, n, self.rate = self.device.currentData()
         self.ch.blockSignals(True)
@@ -600,6 +661,7 @@ class Field(QWidget):
             if not self.volatile:
                 self.put(self.channelkey, self.ch.currentIndex())
             self.put("device", self.device.currentText())
+        self.syncInputControls()
         self.rateLabel.setText(f"{self.rate/1000:g} kHz")
         self.calInfo = self.get(self.profile, None) if not self.volatile else None
         self.reset()
@@ -876,58 +938,62 @@ class Field(QWidget):
             self.put(self.calkey, None if idx == 4 else v)
         self.reset()
 
+    def syncInputControls(self):
+        # PortAudio open, inventory refresh and termination must not race close.
+        waiting = self.shutdown is not None and self.index is not None
+        self.run.setEnabled(not waiting)
+        self.record.setEnabled(not waiting)
+        self.refresh.setEnabled(self.log is None and self.shutdown is None)
+        if not self.timer.isActive():
+            self.status.setText("CLOSING INPUT" if waiting else "STOPPED")
+
+    def finishShutdown(self):
+        if self.shutdown.is_alive():
+            return
+        self.shutdownTimer.stop()
+        error = self.shutdown.error
+        self.shutdown = None
+        if self.exitPending:
+            self.close()
+            return
+        self.syncInputControls()
+        if self.refreshPending:
+            self.refreshPending = False
+            self.scan(True)
+        if error:
+            self.warn("Input shutdown failed: " + error)
+
     def stop(self):
         self.timer.stop()
-        if self.stream:
-            self.stream.close()
+        if self.stream is not None:
+            self.pending.retired = True
+            self.shutdown = InputShutdown(self.stream)
             self.stream = None
+            self.shutdown.start()
+            self.shutdownTimer.start()
         self.run.setText("Start")
         self.status.setText("STOPPED")
         if self.log:
             self.endlog()
+        if self.shutdown:
+            self.syncInputControls()
 
     def toggle(self):
         if self.timer.isActive():
             self.stop()
             return
+        if self.shutdown and self.index is not None:
+            return
         self.reset()
-        self.pending = queue.Queue(160)  # retain 3.2 seconds across UI stalls
-        self.sequence = 0
+        self.pending = InputPackets(self.ch.currentIndex(), self.rate)
         self.expected = 0
         self.dropped = False
         self.origin = time.time()
         self.t = 0
         self.last = self.origin
         self.last_adc = None
-        self.arrived = time.monotonic()
-        if self.index != None:
+        if self.index is not None:
             ch = self.ch.currentIndex()
-
-            clockOrigin = None
-
-            def callback(data, frames, timing, status):
-                nonlocal clockOrigin
-                if clockOrigin is None:
-                    clockOrigin = time.time() - timing.currentTime
-                try:
-                    self.arrived = time.monotonic()
-                    self.sequence += 1
-                    timestamp = (
-                        clockOrigin + timing.inputBufferAdcTime + frames / self.rate
-                        if timing.inputBufferAdcTime > 0
-                        else time.time()
-                    )
-                    self.pending.put_nowait(
-                        (
-                            timestamp,
-                            channel(data, ch),
-                            bool(status),
-                            self.sequence,
-                        )
-                    )
-                except queue.Full:
-                    pass
-
             try:
                 count = ch + 1
                 if hasattr(sd, "check_input_settings"):
@@ -957,7 +1023,7 @@ class Field(QWidget):
                     channels=count,
                     blocksize=self.engine.packet,
                     dtype="float32",
-                    callback=callback,
+                    callback=self.pending.callback,
                 )
                 try:
                     self.stream = sd.InputStream(latency="low", **settings)
@@ -1002,7 +1068,7 @@ class Field(QWidget):
                     self.consume(self.origin + self.t / self.rate, x)
             else:
                 count = self.pending.qsize()
-                if not count and time.monotonic() - self.arrived <= 2:
+                if not count and time.monotonic() - self.pending.arrived <= 2:
                     return
                 for _ in range(count):
                     t, x, bad, seq = self.pending.get_nowait()
@@ -1025,7 +1091,7 @@ class Field(QWidget):
                         self.dropped = False
                     self.last_adc = t
                     self.consume(t, x)
-                if time.monotonic() - self.arrived > 2:
+                if time.monotonic() - self.pending.arrived > 2:
                     raise RuntimeError(
                         "No audio received. Check the input and restart."
                     )
@@ -1279,13 +1345,13 @@ class Field(QWidget):
         for w in [
             self.device,
             self.ch,
-            self.refresh,
             self.cal,
             self.count,
             self.resetBtn,
             *[card[1] for card in self.cards],
         ]:
             w.setEnabled(not r)
+        self.syncInputControls()
         self.alarmAction.setEnabled(not r)
         self.record.setText("■   End" if r else "●   Record")
         self.record.setObjectName("active" if r else "")
@@ -1402,6 +1468,13 @@ class Field(QWidget):
                 event.ignore()
                 return
         self.stop()
+        if self.shutdown:
+            # Keep the event loop pumping until PortAudio can terminate safely.
+            self.exitPending = True
+            self.setEnabled(False)
+            self.status.setText("CLOSING INPUT")
+            event.ignore()
+            return
         event.accept()
 
 

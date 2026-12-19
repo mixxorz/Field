@@ -30,6 +30,7 @@ if len(sys.argv) == 1:
         )
 else:
     import field
+    from PySide6.QtTest import QTest
 
     app = field.QApplication([])
     w = field.Field()
@@ -67,6 +68,23 @@ else:
     )
     assert abs(field.db(w.engine.power["Z"]) + 23.01) < 0.2
     assert abs(w.engine.centers[w.engine.avg.argmax()] - 1000) < 1
+    # Exercise the device selector with a real PortAudio callback in flight.
+    w.show()
+    for _ in range(3):
+        for _ in range(150):
+            if w.run.isEnabled():
+                break
+            QTest.qWait(10)
+        assert w.run.isEnabled() and w.ch.currentIndex() == 1
+        w.run.click()
+        assert w.pending.get(timeout=2)[3] == 1
+        w.device.setCurrentIndex(w.device.count() - 1)
+        assert w.index is None and w.stream is None and not w.timer.isActive()
+        w.run.click()
+        QTest.qWait(250)
+        assert w.engine.ticks and w.status.text() == "DEMO"
+        w.device.setCurrentIndex(0)
+        assert w.index == 0 and not w.timer.isActive()
     w.close()
     print(
         "PASS: PortAudio ALSA file-backed stereo stream, Field Start/Stop and channel 2 callback"

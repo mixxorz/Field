@@ -8,6 +8,7 @@ from engine import *
 import field
 from reports import read, Report
 from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 tmp = tempfile.TemporaryDirectory()
@@ -125,6 +126,12 @@ class Tests(unittest.TestCase):
             self.assertEqual(w.stream.args["latency"], "low")
             self.assertEqual(w.stream.args["blocksize"], 960)
             w.run.click()
+
+            for _ in range(100):
+                if w.run.isEnabled():
+                    break
+                QTest.qWait(10)
+            self.assertTrue(w.run.isEnabled())
 
             def reject_low(**args):
                 if "latency" in args:
