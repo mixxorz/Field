@@ -3,10 +3,9 @@
 
 import platform, tempfile, time
 from types import SimpleNamespace
-from unittest.mock import patch
 import numpy as np
 import field
-from profile_live import Stream
+from profile_live import Stream, wait_input
 
 
 def wait(ms):
@@ -29,11 +28,12 @@ def bench(mode, history, source="fixture", logging=False):
         query_hostapis=lambda i: dict(name="Test"),
         InputStream=Stream,
     )
-    with tempfile.TemporaryDirectory() as tmp, patch.object(field, "sd", driver):
+    with tempfile.TemporaryDirectory() as tmp:
         field.QSettings.setPath(
             field.QSettings.IniFormat, field.QSettings.UserScope, tmp
         )
-        w = field.Field()
+        w = field.Field(driver=driver)
+        wait_input(w)
         w.resize(1320, 900)
         w.mode.setCurrentIndex(mode)
         w.opts["History s"] = history
@@ -44,6 +44,7 @@ def bench(mode, history, source="fixture", logging=False):
         w.activateWindow()
         if source != "idle":
             w.run.click()
+        wait_input(w)
         if logging:
             w.begin(tmp + "/test.field", "", "", "", 0)
         spec = w.engine.spectrogram
@@ -55,7 +56,7 @@ def bench(mode, history, source="fixture", logging=False):
         driverTimer = field.QTimer()
         driverTimer.setTimerType(field.Qt.PreciseTimer)
         if source == "fixture":
-            cb = w.stream.args["callback"]
+            cb = w.audio._stream.args["callback"]
             data = rng.uniform(-0.05, 0.05, (960, 1)).astype("f")
             sequence = 0
 

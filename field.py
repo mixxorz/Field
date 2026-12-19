@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import sys, queue, time, json, hashlib
+import sys, time, json, hashlib
 from pathlib import Path
 import numpy as np
 from PySide6.QtWidgets import *
@@ -10,11 +10,7 @@ from reports import Report, Log, title, colors, stamp, finalize
 from plots import Plot, HistoryPlot, orange
 from spectrogram import DEFAULT_LEVELS, MAX_HISTORY
 
-try:
-    import sounddevice as sd
-except (ImportError, OSError):
-    sd = None
-
+from audio_input import AudioInput
 from update_ui import SoftwareUpdates
 from controls import STYLE, Selector, IntegerInput, DecimalInput
 
@@ -253,12 +249,6 @@ def key(device, ch, rate):
     return hashlib.sha256(json.dumps([device, ch, rate]).encode()).hexdigest()
 
 
-def channel(data, ch):
-    if data.ndim != 2 or not 0 <= ch < data.shape[1]:
-        raise ValueError("Invalid channel")
-    return data[:, ch].copy()
-
-
 def calibration(ref, level, over):
     if over or not np.isfinite(level) or not -95 < level < 0 or not 40 <= ref <= 150:
         raise ValueError("A stable, unclipped reference signal is required.")
@@ -269,7 +259,7 @@ def calibration(ref, level, over):
 
 
 class Field(QWidget):
-    def __init__(self, demo=False):
+    def __init__(self, demo=False, *, driver=None):
         super().__init__()
         self.setWindowTitle("Field   /   Sound level & spectrum")
         self.resize(
@@ -278,8 +268,13 @@ class Field(QWidget):
         self.settings = QSettings(
             QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
         )
-        self.demo = demo
-        self.stream = None
+        self.audio = AudioInput(driver)
+        self.index = None
+        self.exitPending = self.recordPending = False
+        self.keepDemo = self.driverReady = False
+        self.inputTimer = QTimer(self)
+        self.inputTimer.setInterval(15)
+        self.inputTimer.timeout.connect(self.checkInput)
         self.log = None
         self.cursor = None
         self.rng = np.random.default_rng(21)
@@ -500,6 +495,7 @@ class Field(QWidget):
         )
         self.mode.currentChanged.connect(self.view)
         self.count.currentIndexChanged.connect(self.changeCount)
+        self.installDevices([])
         self.scan()
         if demo:
             self.toggle()
@@ -520,39 +516,17 @@ class Field(QWidget):
 
     def scan(self, refresh=False):
         self.stop()
+        self.keepDemo = False
+        self.driverReady = False
+        self.status.setToolTip("")
+        self.audio.scan(refresh)
+        self.syncInputControls()
+
+    def installDevices(self, devices):
         self.device.blockSignals(True)
         self.device.clear()
-        if sd:
-            try:
-                if refresh and hasattr(sd, "_terminate"):
-                    if sd._initialized:
-                        sd._terminate()
-                    sd._initialize()
-                for d in sd.query_devices():
-                    if d["max_input_channels"]:
-                        name = (
-                            sd.query_hostapis(d["hostapi"])["name"] + " / " + d["name"]
-                        )
-                        if int(d["default_samplerate"]) not in (
-                            32000,
-                            44100,
-                            48000,
-                            88200,
-                            96000,
-                            176400,
-                            192000,
-                        ):
-                            continue
-                        self.device.addItem(
-                            name,
-                            (
-                                d["index"],
-                                d["max_input_channels"],
-                                int(d["default_samplerate"]),
-                            ),
-                        )
-            except Exception as err:
-                self.warn(err)
+        for name, data in devices:
+            self.device.addItem(name, data)
         names = [self.device.itemText(i) for i in range(self.device.count())]
         self.ambiguous = {i for i, n in enumerate(names) if names.count(n) > 1}
         for i in self.ambiguous:
@@ -561,15 +535,17 @@ class Field(QWidget):
             )
         self.device.addItem("Demo signal · synthetic", (None, 1, 48000))
         idx = self.device.findText(self.get("device", ""))
-        self.device.setCurrentIndex(
-            self.device.count() - 1
-            if (self.demo and not refresh) or (idx < 0 and self.get("device", ""))
-            else max(0, idx)
-        )
+        keep = self.keepDemo
+        if keep or (idx < 0 and self.get("device", "")):
+            idx = self.device.count() - 1
+        self.device.setCurrentIndex(max(0, idx))
+        self.device.setToolTip(self.device.currentText())
         self.device.blockSignals(False)
-        self.select()
+        if not keep:
+            self.select()
 
     def select(self):
+        self.keepDemo = self.device.currentData()[0] is None
         self.stop()
         self.index, n, self.rate = self.device.currentData()
         self.ch.blockSignals(True)
@@ -600,6 +576,7 @@ class Field(QWidget):
             if not self.volatile:
                 self.put(self.channelkey, self.ch.currentIndex())
             self.put("device", self.device.currentText())
+        self.syncInputControls()
         self.rateLabel.setText(f"{self.rate/1000:g} kHz")
         self.calInfo = self.get(self.profile, None) if not self.volatile else None
         self.reset()
@@ -876,102 +853,97 @@ class Field(QWidget):
             self.put(self.calkey, None if idx == 4 else v)
         self.reset()
 
+    def syncInputControls(self):
+        op = self.audio.operation
+        if op:
+            self.inputTimer.start()
+        else:
+            self.inputTimer.stop()
+        hardware = self.index is not None
+        self.run.setEnabled(not (hardware and op in ("scan", "close")))
+        self.record.setEnabled(not (hardware and op))
+        self.refresh.setEnabled(self.log is None and not op)
+        if self.timer.isActive():
+            return
+        status = {
+            "scan": "Refreshing devices…",
+            "open": "Opening input…",
+            "close": "Closing input…",
+        }.get(op, "STOPPED")
+        self.status.setText(status)
+
+    def checkInput(self):
+        operation = self.audio.operation
+        try:
+            result = self.audio.complete()
+        except Exception as err:
+            if self.exitPending:
+                self.close()
+                return
+            if operation == "open":
+                self.stop()
+            elif operation == "scan":
+                self.installDevices([])
+            self.syncInputControls()
+            if not self.timer.isActive():
+                self.warn(err)
+            else:
+                self.status.setToolTip(str(err))
+            return
+        if result is None:
+            if not self.timer.isActive() and time.monotonic() - self.audio.since > 2:
+                self.status.setText("Waiting for driver…")
+            return
+        op, data = result
+        if self.exitPending:
+            self.close()
+            return
+        if op == "scan":
+            self.driverReady = True
+            self.installDevices(data)
+        elif op == "open":
+            self.timer.start(10)
+            if self.recordPending:
+                self.recordPending = False
+                self.startlog()
+        self.syncInputControls()
+
     def stop(self):
         self.timer.stop()
-        if self.stream:
-            self.stream.close()
-            self.stream = None
+        self.recordPending = False
+        self.audio.stop()
         self.run.setText("Start")
-        self.status.setText("STOPPED")
         if self.log:
             self.endlog()
+        self.syncInputControls()
 
     def toggle(self):
-        if self.timer.isActive():
+        if self.timer.isActive() or self.audio.operation == "open":
             self.stop()
             return
+        if self.audio.operation and self.index is not None:
+            return
         self.reset()
-        self.pending = queue.Queue(160)  # retain 3.2 seconds across UI stalls
-        self.sequence = 0
         self.expected = 0
         self.dropped = False
         self.origin = time.time()
         self.t = 0
         self.last = self.origin
         self.last_adc = None
-        self.arrived = time.monotonic()
-        if self.index != None:
-            ch = self.ch.currentIndex()
-
-            clockOrigin = None
-
-            def callback(data, frames, timing, status):
-                nonlocal clockOrigin
-                if clockOrigin is None:
-                    clockOrigin = time.time() - timing.currentTime
-                try:
-                    self.arrived = time.monotonic()
-                    self.sequence += 1
-                    timestamp = (
-                        clockOrigin + timing.inputBufferAdcTime + frames / self.rate
-                        if timing.inputBufferAdcTime > 0
-                        else time.time()
-                    )
-                    self.pending.put_nowait(
-                        (
-                            timestamp,
-                            channel(data, ch),
-                            bool(status),
-                            self.sequence,
-                        )
-                    )
-                except queue.Full:
-                    pass
-
-            try:
-                count = ch + 1
-                if hasattr(sd, "check_input_settings"):
-                    for candidate in dict.fromkeys(
-                        [count, max(2, count), self.device.currentData()[1]]
-                    ):
-                        if candidate > self.device.currentData()[1]:
-                            continue
-                        try:
-                            sd.check_input_settings(
-                                device=self.index,
-                                channels=candidate,
-                                samplerate=self.rate,
-                                dtype="float32",
-                            )
-                        except Exception:
-                            continue
-                        count = candidate
-                        break
-                    else:
-                        raise RuntimeError(
-                            "Unsupported channel layout. Check interface settings."
-                        )
-                settings = dict(
-                    device=self.index,
-                    samplerate=self.rate,
-                    channels=count,
-                    blocksize=self.engine.packet,
-                    dtype="float32",
-                    callback=callback,
-                )
-                try:
-                    self.stream = sd.InputStream(latency="low", **settings)
-                except sd.PortAudioError:
-                    # Some hosts reject a low-latency request at this rate.
-                    self.stream = sd.InputStream(**settings)
-                self.stream.start()
-            except Exception as err:
-                self.stop()
-                self.warn(err)
-                return
-        self.status.setText("DEMO" if self.index == None else "LIVE")
         self.run.setText("Stop")
-        self.timer.start(20 if self.index is None else 10)
+        if self.index is None:
+            self.keepDemo = True
+            self.status.setText("DEMO")
+            self.timer.start(20)
+        else:
+            self.pending = self.audio.start(
+                self.index,
+                self.device.currentData()[1],
+                self.ch.currentIndex(),
+                self.rate,
+                self.engine.packet,
+            )
+        self.syncInputControls()
 
     def synthetic(self, n=None):
         n = n or self.engine.n
@@ -1002,8 +974,10 @@ class Field(QWidget):
                     self.consume(self.origin + self.t / self.rate, x)
             else:
                 count = self.pending.qsize()
-                if not count and time.monotonic() - self.arrived <= 2:
+                if not count and time.monotonic() - self.pending.arrived <= 2:
                     return
+                if count and self.expected == 0:
+                    self.status.setText("LIVE")
                 for _ in range(count):
                     t, x, bad, seq = self.pending.get_nowait()
                     self.dropped = seq != self.expected + 1
@@ -1025,7 +999,7 @@ class Field(QWidget):
                         self.dropped = False
                     self.last_adc = t
                     self.consume(t, x)
-                if time.monotonic() - self.arrived > 2:
+                if time.monotonic() - self.pending.arrived > 2:
                     raise RuntimeError(
                         "No audio received. Check the input and restart."
                     )
@@ -1227,6 +1201,9 @@ class Field(QWidget):
             return self.endlog()
         if not self.timer.isActive():
             self.toggle()
+            if self.audio.operation == "open":
+                self.recordPending = True
+                return
             if not self.timer.isActive():
                 return
         try:
@@ -1279,13 +1256,13 @@ class Field(QWidget):
         for w in [
             self.device,
             self.ch,
-            self.refresh,
             self.cal,
             self.count,
             self.resetBtn,
             *[card[1] for card in self.cards],
         ]:
             w.setEnabled(not r)
+        self.syncInputControls()
         self.alarmAction.setEnabled(not r)
         self.record.setText("■   End" if r else "●   Record")
         self.record.setObjectName("active" if r else "")
@@ -1402,6 +1379,13 @@ class Field(QWidget):
                 event.ignore()
                 return
         self.stop()
+        if self.audio.operation:
+            # Keep the event loop pumping until PortAudio can terminate safely.
+            self.exitPending = True
+            self.setEnabled(False)
+            event.ignore()
+            return
+        self.audio.dispose()
         event.accept()
 
 
@@ -1452,8 +1436,7 @@ def main():
                     assert w.updater.meta["version"] and w.updater.channel == "nightly"
                 assert w.engine.ticks >= 10 and w.engine.avg is not None
                 if "--require-driver" in sys.argv:
-                    assert sd is not None, "PortAudio was not bundled"
-                    sd.query_devices()
+                    assert w.driverReady, "PortAudio discovery did not complete"
                 if "--spectrogram" in sys.argv:
                     assert w.engine.spectrogram.sequence >= 51
                     assert w.grab().save("Field-spectrogram.png")

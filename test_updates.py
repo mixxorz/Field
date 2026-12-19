@@ -5,7 +5,7 @@ from nacl.signing import SigningKey
 from nacl.exceptions import BadSignatureError
 import updates, field
 from packaging_src.plan import decide
-from test_field import app
+from test_field import app, wait_input
 from PySide6.QtTest import QTest
 
 
@@ -123,6 +123,7 @@ class UpdateTests(unittest.TestCase):
             d.primary.click()
             self.assertIn("stop measurement", d.detail.text())
             w.stop()
+            wait_input(w)
             with patch.object(w, "log", object()):
                 d.primary.click()
             with patch.object(

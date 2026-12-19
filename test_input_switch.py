@@ -1,0 +1,277 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Drive the real Qt popup while one native operation is held."""
+
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
+
+import field
+from test_field import tone, wait_input
+
+
+class Driver:
+    PortAudioError = OSError
+    _initialized = True
+
+    def __init__(self):
+        self.calls = []
+        self.threads = set()
+        self.streams = []
+        self.hold(None)
+
+    def hold(self, stage):
+        self.stage = stage
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.timeout = False
+
+    def call(self, stage):
+        self.threads.add(threading.get_ident())
+        self.calls.append(stage)
+        if stage == self.stage:
+            self.entered.set()
+            self.timeout = not self.release.wait(5)
+
+    def _terminate(self):
+        self.call("terminate")
+
+    def _initialize(self):
+        self.call("initialize")
+
+    def query_devices(self):
+        self.call("scan")
+        return [
+            dict(
+                name="USB",
+                index=0,
+                hostapi=0,
+                max_input_channels=2,
+                default_samplerate=48000,
+            )
+        ]
+
+    def query_hostapis(self, _):
+        self.call("host")
+        return dict(name="Test")
+
+    def check_input_settings(self, **args):
+        self.call("validate")
+
+    def InputStream(self, **args):
+        self.call("open")
+        stream = SimpleNamespace(
+            args=args,
+            start=lambda: self.call("start"),
+            abort=lambda: self.call("abort"),
+            close=lambda: self.call("close"),
+        )
+        self.streams.append(stream)
+        return stream
+
+
+def send(stream):
+    data = np.column_stack((np.zeros(960), tone()[:960]))
+    stream.args["callback"](
+        data, 960, SimpleNamespace(currentTime=1, inputBufferAdcTime=0.98), False
+    )
+
+
+class InputSwitch(unittest.TestCase):
+    def setUp(self):
+        prefs = QSettings(
+            QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
+        )
+        prefs.clear()
+        self.addCleanup(prefs.clear)
+        self.driver = Driver()
+        self.w = field.Field(driver=self.driver)
+        self.w.resize(960, 540)
+        self.w.show()
+        self.addCleanup(self.cleanup)
+        wait_input(self.w)
+        self.w.ch.setCurrentIndex(1)
+
+    def cleanup(self):
+        self.driver.release.set()
+        if self.w.log:
+            self.w.log.automatic = False
+        self.w.close()
+        wait_input(self.w)
+        self.assertFalse(self.w.isVisible())
+        self.assertEqual(len(self.driver.threads), 1)
+        self.assertNotIn(threading.get_ident(), self.driver.threads)
+        self.assertFalse(self.driver.timeout)
+
+    def pick(self, i):
+        box = self.w.device
+        box.showPopup()
+        view = box.view()
+        index = box.model().index(i, 0)
+        view.scrollTo(index)
+        QTest.mouseClick(
+            view.viewport(), Qt.LeftButton, pos=view.visualRect(index).center()
+        )
+        self.assertEqual(box.currentIndex(), i)
+
+    def demo(self):
+        self.pick(1)
+        w = self.w
+        self.assertIsNone(w.audio.packets)
+        self.assertFalse(w.timer.isActive())
+        self.assertIn("SIMULATED", w.badge.text())
+        w.run.click()
+        for _ in range(100):
+            if w.engine.ticks:
+                break
+            QTest.qWait(10)
+        self.assertTrue(w.engine.ticks)
+        self.assertEqual(w.status.text(), "DEMO")
+        self.assertFalse(self.driver.timeout)
+
+    def test_repeated_close_and_late_callbacks(self):
+        w, d = self.w, self.driver
+        self.pick(1)
+        self.pick(0)
+        self.assertFalse(d.streams)
+        retired = None
+        for _ in range(3):
+            d.hold("close")
+            w.run.click()
+            wait_input(w)
+            self.assertEqual(w.status.text(), "Opening input…")
+            if retired:
+                send(retired)
+                self.assertTrue(w.pending.empty())
+            retired = d.streams[-1]
+            self.assertEqual(retired.args["channels"], 2)
+            send(retired)
+            w.poll()
+            self.assertEqual(w.status.text(), "LIVE")
+            self.demo()
+            self.assertTrue(d.entered.is_set())
+            self.assertEqual(d.calls[-2:], ["abort", "close"])
+            send(retired)
+            self.assertTrue(w.pending.empty())
+            self.pick(0)
+            self.assertFalse(w.run.isEnabled())
+            self.assertFalse(w.refresh.isEnabled())
+            self.assertFalse(w.record.isEnabled())
+            self.assertIn("UNCALIBRATED", w.badge.text())
+            self.assertEqual(w.ch.currentIndex(), 1)
+            d.release.set()
+            wait_input(w)
+            self.assertTrue(w.run.isEnabled())
+            self.assertFalse(w.timer.isActive())
+
+    def test_cancel_at_each_stage(self):
+        w, d = self.w, self.driver
+        for stage in ("validate", "open", "start"):
+            d.hold(stage)
+            d.calls.clear()
+            w.record.click()
+            self.assertTrue(d.entered.wait(1))
+            self.assertEqual(w.status.text(), "Opening input…")
+            self.assertFalse(w.record.isEnabled())
+            self.pick(1)
+            self.pick(0)
+            self.demo()
+            engine = w.engine
+            d.release.set()
+            wait_input(w)
+            self.assertIs(w.engine, engine)
+            self.assertIsNone(w.log)
+            self.assertEqual(w.status.text(), "DEMO")
+            if stage == "validate":
+                self.assertNotIn("open", d.calls)
+            else:
+                self.assertEqual(d.calls[-2:], ["abort", "close"])
+                send(d.streams[-1])
+                self.assertTrue(w.pending.empty())
+            self.assertEqual("start" in d.calls, stage == "start")
+            self.pick(0)
+            self.assertFalse(w.timer.isActive())
+
+    def test_refresh_and_exit(self):
+        w, d = self.w, self.driver
+        w.run.click()
+        wait_input(w)
+        d.hold("scan")
+        w.refresh.click()
+        self.assertTrue(d.entered.wait(1))
+        self.assertEqual(
+            d.calls[-5:], ["abort", "close", "terminate", "initialize", "scan"]
+        )
+        self.assertEqual(w.status.text(), "Refreshing devices…")
+        w.audio.since -= 3
+        QTest.qWait(60)
+        self.assertEqual(w.status.text(), "Waiting for driver…")
+        self.assertLessEqual(w.width(), 960)
+        self.demo()
+        engine = w.engine
+        d.release.set()
+        wait_input(w)
+        self.assertIs(w.engine, engine)
+        self.assertIsNone(w.index)
+        self.pick(0)
+        d.hold("abort")
+        w.run.click()
+        wait_input(w)
+        w.close()
+        self.assertTrue(w.isVisible())
+        self.assertTrue(d.entered.wait(1))
+        d.release.set()
+        wait_input(w)
+        self.assertFalse(w.isVisible())
+
+    def test_record_after_open(self):
+        w, d = self.w, self.driver
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            w, "sessionsFolder", return_value=Path(tmp)
+        ), patch.object(w, "finishSession"):
+            w.put(w.calkey, 110.0)
+            d.hold("start")
+            w.record.click()
+            self.assertTrue(d.entered.wait(1))
+            self.assertIsNone(w.log)
+            d.release.set()
+            wait_input(w)
+            self.assertIsNotNone(w.log)
+            self.assertFalse(w.device.isEnabled())
+            self.assertEqual(w.offset, 110.0)
+            send(d.streams[-1])
+            w.poll()
+            self.assertEqual(w.status.text(), "LIVE")
+            w.record.click()
+            self.assertTrue(w.device.isEnabled())
+
+    def test_failed_start_releases_stream_before_retry(self):
+        w, d = self.w, self.driver
+        original = d.call
+
+        def fail(stage):
+            original(stage)
+            if stage == "start":
+                raise OSError("Input unavailable")
+
+        with patch.object(d, "call", fail), patch.object(w, "warn") as warning:
+            w.record.click()
+            wait_input(w)
+            self.assertIn("Input unavailable", str(warning.call_args))
+        self.assertIsNone(w.log)
+        self.assertFalse(w.timer.isActive())
+        self.assertEqual(d.calls[-2:], ["abort", "close"])
+        w.run.click()
+        wait_input(w)
+        self.assertTrue(w.timer.isActive())
+        self.assertIsNone(w.log)
+        self.assertEqual(w.status.text(), "Opening input…")
+        send(d.streams[-1])
+        w.poll()
+        self.assertEqual(w.status.text(), "LIVE")
