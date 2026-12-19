@@ -6,7 +6,7 @@ from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QLineEdit, QPushButton, QFileDialog, QMessageBox
 import field
 from reports import read, Report, finalize, session_title
-from test_field import app, tone
+from test_field import app, tone, wait_input
 
 
 class RecordingTests(unittest.TestCase):
@@ -125,6 +125,7 @@ class RecordingTests(unittest.TestCase):
         with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
             QTimer.singleShot(0, lambda: app.activeModalWidget().close())
             w.closeAction.trigger()
+        wait_input(w)
         self.assertFalse(w.isVisible())
         self.assertIsNone(w.log)
         self.assertTrue(read(source)[1])

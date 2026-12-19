@@ -37,6 +37,8 @@ jobs:
           QT_QPA_PLATFORM: cocoa
         run: python -m unittest -v test_input_switch
       - run: python field.py --smoke --spectrogram --require-driver
+        env:
+          QT_QPA_PLATFORM: ${{ runner.os == 'macOS' && 'cocoa' || 'offscreen' }}
       - if: runner.os == 'Linux'
         name: Verify OSM, DSP and virtual input
         run: |

@@ -39,7 +39,11 @@ else:
         raise RuntimeError(msg)
 
     w.warn = fail
-    print("ALSA devices", field.sd.query_devices(), flush=True)
+    for _ in range(200):
+        if w.driverReady:
+            break
+        QTest.qWait(10)
+    assert w.driverReady
     assert w.index == 0
     w.ch.setCurrentIndex(1)
     w.run.click()
@@ -79,7 +83,7 @@ else:
         w.run.click()
         assert w.pending.get(timeout=2)[3] == 1
         w.device.setCurrentIndex(w.device.count() - 1)
-        assert w.index is None and w.stream is None and not w.timer.isActive()
+        assert w.index is None and w.audio.packets is None and not w.timer.isActive()
         w.run.click()
         QTest.qWait(250)
         assert w.engine.ticks and w.status.text() == "DEMO"

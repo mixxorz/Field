@@ -19,6 +19,14 @@ app.setStyle("Fusion")
 app.setStyleSheet(field.STYLE)
 
 
+def wait_input(w):
+    for _ in range(200):
+        if not w.audio.operation:
+            return
+        QTest.qWait(10)
+    raise AssertionError("Audio request did not finish")
+
+
 def tone(rate=48000, hz=1000, a=0.1):
     return a * np.sin(2 * np.pi * hz * np.arange(rate // 10) / rate)
 
@@ -94,9 +102,12 @@ class Tests(unittest.TestCase):
     def test_device_scope(self):
         class Stream:
             def __init__(self, **args):
-                self.args = args
+                driver.args = args
 
             def start(self):
+                pass
+
+            def abort(self):
                 pass
 
             def close(self):
@@ -118,61 +129,59 @@ class Tests(unittest.TestCase):
             InputStream=Stream,
             PortAudioError=OSError,
         )
-        with patch.object(field, "sd", driver):
-            w = field.Field()
-            w.ch.setCurrentIndex(1)
+        w = field.Field(driver=driver)
+        wait_input(w)
+        w.ch.setCurrentIndex(1)
+        w.run.click()
+        wait_input(w)
+        self.assertEqual(driver.args["channels"], 2)
+        self.assertEqual(driver.args["latency"], "low")
+        self.assertEqual(driver.args["blocksize"], 960)
+        w.run.click()
+
+        wait_input(w)
+        self.assertTrue(w.run.isEnabled())
+
+        def reject_low(**args):
+            if "latency" in args:
+                raise OSError("Host buffer constraint")
+            return Stream(**args)
+
+        with patch.object(driver, "InputStream", reject_low):
             w.run.click()
-            self.assertEqual(w.stream.args["channels"], 2)
-            self.assertEqual(w.stream.args["latency"], "low")
-            self.assertEqual(w.stream.args["blocksize"], 960)
-            w.run.click()
-
-            for _ in range(100):
-                if w.run.isEnabled():
-                    break
-                QTest.qWait(10)
-            self.assertTrue(w.run.isEnabled())
-
-            def reject_low(**args):
-                if "latency" in args:
-                    raise OSError("Host buffer constraint")
-                return Stream(**args)
-
-            with patch.object(driver, "InputStream", reject_low):
-                w.run.click()
-            self.assertNotIn("latency", w.stream.args)
-            cb = w.stream.args["callback"]
-            for i in range(300):
-                cb(
-                    np.column_stack([np.zeros(960), tone()[:960]]),
-                    960,
-                    SimpleNamespace(
-                        currentTime=1 + i / 50, inputBufferAdcTime=0.98 + i / 50
-                    ),
-                    False,
-                )
-                if i % 5 == 4:
-                    w.poll()
-            self.assertEqual(w.engine.ticks, 60)
-            self.assertIn("UNCALIBRATED", w.badge.text())
-            self.assertAlmostEqual(w.engine.meters[0].value, -23.02, delta=0.1)
-            with patch.object(
-                field, "form", return_value={"Method": "94 dB calibrator"}
-            ):
-                w.cal.click()
-            self.assertAlmostEqual(w.offset, 117.02, delta=0.1)
-            w.ch.setCurrentIndex(0)
-            self.assertIsNone(w.offset)
-            w.device.setCurrentIndex(1)
-            w.ch.setCurrentIndex(1)
-            self.assertIsNone(w.offset)
-            w.device.setCurrentIndex(0)
-            w.ch.setCurrentIndex(1)
-            w.close()
-            w = field.Field()
-            self.assertEqual(w.ch.currentIndex(), 1)
-            self.assertAlmostEqual(w.offset, 117.02, delta=0.1)
-            w.close()
+            wait_input(w)
+        self.assertNotIn("latency", driver.args)
+        cb = driver.args["callback"]
+        for i in range(300):
+            cb(
+                np.column_stack([np.zeros(960), tone()[:960]]),
+                960,
+                SimpleNamespace(
+                    currentTime=1 + i / 50, inputBufferAdcTime=0.98 + i / 50
+                ),
+                False,
+            )
+            if i % 5 == 4:
+                w.poll()
+        self.assertEqual(w.engine.ticks, 60)
+        self.assertIn("UNCALIBRATED", w.badge.text())
+        self.assertAlmostEqual(w.engine.meters[0].value, -23.02, delta=0.1)
+        with patch.object(field, "form", return_value={"Method": "94 dB calibrator"}):
+            w.cal.click()
+        self.assertAlmostEqual(w.offset, 117.02, delta=0.1)
+        w.ch.setCurrentIndex(0)
+        self.assertIsNone(w.offset)
+        w.device.setCurrentIndex(1)
+        w.ch.setCurrentIndex(1)
+        self.assertIsNone(w.offset)
+        w.device.setCurrentIndex(0)
+        w.ch.setCurrentIndex(1)
+        w.close()
+        w = field.Field(driver=driver)
+        wait_input(w)
+        self.assertEqual(w.ch.currentIndex(), 1)
+        self.assertAlmostEqual(w.offset, 117.02, delta=0.1)
+        w.close()
 
     def test_uncalibrated_report(self):
         path = Path(tmp.name) / "Uncal.field"
