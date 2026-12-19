@@ -17,8 +17,21 @@ class Stream:
     def start(self):
         pass
 
+    def abort(self):
+        pass
+
     def close(self):
         pass
+
+
+def wait_input(w):
+    from PySide6.QtTest import QTest
+
+    for _ in range(200):
+        if not w.audio.operation:
+            return
+        QTest.qWait(10)
+    raise TimeoutError("Input fixture did not start")
 
 
 def measure(history):
@@ -60,15 +73,17 @@ def measure(history):
 
     render = plots.Plot.renderPlot
     draw = plots.HistoryPlot.draw
-    with patch.object(field, "sd", driver), patch.object(
-        plots.Plot, "renderPlot", rta
-    ), patch.object(plots.HistoryPlot, "draw", image):
-        w = field.Field()
+    with patch.object(plots.Plot, "renderPlot", rta), patch.object(
+        plots.HistoryPlot, "draw", image
+    ):
+        w = field.Field(driver=driver)
+        wait_input(w)
         w.opts["History s"] = history
         w.resize(1320, 900)
         w.avg.setCurrentText("None" if "--none" in sys.argv else "Fast")
         w.show()
         w.run.click()
+        wait_input(w)
         spec = w.engine.spectrogram
         rng = np.random.default_rng(4)
         for _ in range(min(spec.frames.maxlen, history * 1000 // 80 + 1)):
@@ -76,7 +91,7 @@ def measure(history):
         spec.sequence = len(spec.frames)
         app.processEvents()
         water.clear()
-        args = w.stream.args
+        args = w.audio._stream.args
         n = args["blocksize"]
         x = np.zeros((48000 * 5, 1), "f")
         x[52848] = 0.8

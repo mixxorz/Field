@@ -258,7 +258,11 @@ class SoftwareUpdates(QDialog):
         if not self.stage or self.stage.offer.channel != self.channel:
             self.detail.setText("Check the current channel before installing.")
             return False
-        if self.host.log is not None or self.host.timer.isActive():
+        if (
+            self.host.log is not None
+            or self.host.timer.isActive()
+            or self.host.audio.operation
+        ):
             self.detail.setText(
                 "End the session log and stop measurement before installing."
             )
