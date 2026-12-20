@@ -119,6 +119,8 @@ def populate(bar, *widgets):
             bar.addWidget(w)
 
 
+PEAK_HOLDS = (0, 0.5, 1, 2, 3, 5, 10)
+
 defaults = {
     "Axis": ["Log", "Third octave", "Linear"],
     "Style": ["Bars", "Line"],
@@ -293,6 +295,9 @@ class Field(QWidget):
         self.log = None
         self.cursor = None
         self.rng = np.random.default_rng(21)
+        self.peakHold = self.get("rtaPeakHold", 0)
+        if self.peakHold not in PEAK_HOLDS:
+            self.peakHold = 0
         self.opts = {k: v[0] for k, v in defaults.items()}
         old = self.get("plot", {})
         self.opts.update({k: v for k, v in old.items() if k in defaults})
@@ -464,6 +469,7 @@ class Field(QWidget):
         self.avg = combo(["Fast", "Slow", "None"], self.get("avg", 0))
         self.band.setAccessibleName("Banding")
         self.avg.setAccessibleName("Averaging")
+        self.avg.setToolTip("Fast 125 ms · Slow 1 s · None uses the latest spectrum")
         self.rtaLine = section(plots)
         self.spectrumTitle = label("RTA  ", "#f1efec", 15)
         self.settingsBtn = button("Graph settings", self.graph)
@@ -1038,6 +1044,9 @@ class Field(QWidget):
 
     def stop(self):
         self.timer.stop()
+        if hasattr(self, "engine") and self.engine.peaks is not None:
+            self.engine.clear_peaks()
+            self.rta.update()
         self.recordPending = False
         self.audio.stop()
         self.run.setText("Start")
@@ -1140,6 +1149,7 @@ class Field(QWidget):
         self.engine = Engine(
             self.rate, self.offset, self.specs[: self.count.currentIndex() + 1]
         )
+        self.engine.set_peak_hold(self.peakHold)
         self.configureHistory()
         self.reband()
 
@@ -1312,12 +1322,30 @@ class Field(QWidget):
         syncRange()
         top.valueChanged.connect(editRange)
         bottom.valueChanged.connect(editRange)
+        hold = combo(
+            ["Off" if not s else f"{s} s" for s in PEAK_HOLDS],
+            PEAK_HOLDS.index(self.peakHold),
+        )
+        hold.setAccessibleName("RTA peak hold")
+        hold.setToolTip(
+            "Hold each band’s peak before averaging, then fall at 20 dB/s. "
+            "Changing the duration clears held peaks."
+        )
+        hold.currentIndexChanged.connect(self.changePeakHold)
+        layout.addWidget(QLabel("RTA peak hold"), 4, 0)
+        layout.addWidget(hold, 4, 1)
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
         layout.addWidget(done, 4, 2)
         panel.adjustSize()
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()
+
+    def changePeakHold(self, index):
+        self.peakHold = PEAK_HOLDS[index]
+        self.engine.set_peak_hold(self.peakHold)
+        self.put("rtaPeakHold", self.peakHold)
+        self.rta.update()
 
     def graphChanged(self, key, value):
         if value == self.opts.get(key):

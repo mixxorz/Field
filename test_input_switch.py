@@ -173,6 +173,29 @@ class InputSwitch(unittest.TestCase):
         self.pick(0)
         check("dBFS", 0, -105)
 
+    def test_peak_hold_clears_on_input_and_gap(self):
+        from PySide6.QtWidgets import QComboBox
+
+        w = self.w
+        w.settingsBtn.click()
+        hold = next(
+            x
+            for x in w.graphPanel.findChildren(QComboBox)
+            if x.accessibleName() == "RTA peak hold"
+        )
+        hold.setCurrentText("3 s")
+        for switch in (
+            lambda: w.ch.setCurrentIndex(0),
+            lambda: self.pick(1),
+            lambda: w.gap(1, "Test discontinuity"),
+        ):
+            for _ in range(5):
+                w.engine.feed(tone())
+            self.assertIsNotNone(w.engine.peaks)
+            switch()
+            self.assertIsNone(w.engine.peaks)
+            self.assertEqual(w.engine.hold_samples, 3 * w.rate)
+
     def test_repeated_close_and_late_callbacks(self):
         w, d = self.w, self.driver
         self.pick(1)

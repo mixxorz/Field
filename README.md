@@ -4,7 +4,7 @@ A single-input desktop sound analyzer for macOS and Windows. This working build 
 
 ## Live response
 
-Field uses FFT 14 for the RTA at every rate, a 16,384-sample Hann window (341 ms and 2.93 Hz per bin at 48 kHz). Fresh profiles use 1/24 octave and Fast averaging. Saved banding and averaging carry over. Change octave banding or choose **Average → None** for the quickest visual response. Fast and Slow averaging smooth the RTA over 250 ms and 1.5 s. These controls do not change SPL response or spectrogram history.
+Field uses FFT 14 for the RTA at every rate, a 16,384-sample Hann window (341 ms and 2.93 Hz per bin at 48 kHz). Fresh profiles use 1/24 octave and Fast averaging. Saved banding and averaging carry over. Change octave banding or choose **Average → None** for the quickest visual response. Fast and Slow use first-order exponential averaging of band power with time constants of 125 ms and 1 s respectively (Smaart v8.1 User Guide, Chapter 1, PDF p. 33). None displays the latest FFT without inter-frame averaging. These controls do not change SPL response or spectrogram history.
 
 **1-up** through **6-up** select how many meters to show. Fast and Slow show live estimates every 20 ms while retaining their 125 ms and 1 s detector constants. Fast and Slow Max hold the highest live reading until reset. Click Max to clear just that meter, starting again with its next reading. Leq, dose, calibration, saved readings and report statistics use complete 100 ms blocks, so a brief live high can exceed the maximum in a report. The spectrogram uses its original 16,384-sample window and 80 ms hop. Actual latency also depends on the interface and display. See [timing measurements](PERFORMANCE.md).
 
@@ -56,6 +56,8 @@ In an activated environment as above, run `python -m unittest -v` and `python fi
 See BUILD.md for hash-locked native builds and PROVENANCE.md for the compiled OSM source adapter. See NOTICE.md, LICENSE and NIGHTLY.md. The complete source is provided under GNU GPL v3 or later.
 
 ## Spectrogram duration in 0.7
+
+**Graph settings → RTA peak hold** defaults to **Off**. Choose 0.5, 1, 2, 3, 5 or 10 seconds for light blue marks above individual bands in Bars or Line. Each mark tracks band power before temporal averaging, so brief peaks can exceed the live trace. An equal or higher level restarts that band's timer. After the selected duration it falls by 20 dB per second of audio until it meets the current band level. Changing hold time or banding, stopping, changing inputs or losing continuity clears the marks. This is a display feature only. The pre-average, timed approach follows the [Smaart LE 9.1 desktop guide, p. 32](https://rationalacoustics.de/download/smaart_le_v9.1_user_guide.pdf#page=32). Field chooses its own durations and decay rate.
 
 In **Graph settings**, **Top** and **Bottom** follow the RTA axis. Calibrated inputs show dB SPL unless **Scale** is set to **Digital**. Uncalibrated inputs show dBFS. The two ranges save independently. Older settings keep their eight-interval span, with the input offset applied to the calibrated view until you edit its bounds. Grid lines adapt to the visible range and plot height. Line traces use a fixed 2-pixel stroke.
 
