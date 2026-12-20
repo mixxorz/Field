@@ -109,15 +109,57 @@ class Spectrogram:
         return np.asarray(list(self.frames)[start:end])
 
 
-def raster(rows, centers, width, top, levels):
-    """Interpolate OSM vertex colors in log Hz before vertical Qt filtering."""
-    rgb = color_map(rows, levels)
-    axis = np.linspace(np.log(20.0), np.log(top), width)
-    positions = np.interp(axis, np.log(centers.astype(float)), np.arange(len(centers)))
-    left = positions.astype(int)
-    right = np.minimum(left + 1, len(centers) - 1)
-    frac = (positions - left).astype(np.float32)[None, :, None]
-    return np.ascontiguousarray(
-        np.rint(rgb.take(left, axis=1) * (1 - frac) + rgb.take(right, axis=1) * frac),
-        dtype=np.uint8,
-    )
+# One packed RGB32 lookup per pixel. Include all five palette intervals and
+# their midpoints exactly. This table is for display only, never cursor data.
+_palette = color_map(np.arange(10001), (0, 10000)).astype(np.uint32)
+_RGB32 = 0xFF000000 | (_palette[:, 0] << 16) | (_palette[:, 1] << 8) | _palette[:, 2]
+
+
+class BandPixels:
+    """Project log-frequency measurements onto physical pixel columns."""
+
+    def __init__(self, centers, width, top):
+        self.start = np.searchsorted(centers, 20)
+        end = np.searchsorted(centers, top, side="right")
+        self.end = end
+        hz = centers[self.start : end].astype(float)
+        self.columns = np.minimum(
+            width - 1, (width * np.log(hz / 20) / np.log(top / 20)).astype(int)
+        )
+        self.groups = np.r_[0, np.flatnonzero(np.diff(self.columns)) + 1]
+        anchors = self.columns[self.groups]
+        pos = np.interp(np.arange(width), anchors, np.arange(len(anchors)))
+        self.left = pos.astype(np.intp)
+        self.right = np.minimum(self.left + 1, len(anchors) - 1)
+        self.frac = (pos - self.left).astype(np.float32)
+
+    def raster(self, rows, levels):
+        # Preserve measured maxima before interpolation and palette clipping.
+        values = rows[:, self.start : self.end]
+        if len(self.groups) < len(self.columns):
+            values = np.maximum.reduceat(values, self.groups, axis=1)
+        lo, hi = levels
+        values = (values.astype(np.float32) - lo) * (10000 / (hi - lo))
+        result = np.empty((len(rows), len(self.left)), dtype=np.uint32)
+        # Bound scratch space for large HiDPI histories.
+        for i in range(0, len(rows), 32):
+            part = values[i : i + 32]
+            left = part.take(self.left, axis=1)
+            line = part.take(self.right, axis=1)
+            line -= left
+            line *= self.frac
+            line += left
+            np.rint(line, out=line)
+            np.take(_RGB32, line.astype(np.intp), mode="clip", out=result[i : i + 32])
+        return result
+
+    def bands_at(self, pixel, hz, centers):
+        # A shared pixel represents its loudest band. In the spaces between
+        # anchors the cursor reports the nearest actual frequency, never a blend.
+        first, last = np.searchsorted(self.columns, [pixel, pixel + 1]) + self.start
+        if first == last:
+            first = self.start + np.argmin(
+                abs(np.log(centers[self.start : self.end] / hz))
+            )
+            last = first + 1
+        return first, last

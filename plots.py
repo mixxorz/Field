@@ -8,7 +8,7 @@ from engine import db
 
 orange = "#ff8a00"
 gray = "#99999f"
-from spectrogram import raster, HOP_SECONDS, HOP_MS, frame_count
+from spectrogram import BandPixels, HOP_SECONDS, HOP_MS, frame_count
 
 
 def rta_range(options, offset):
@@ -444,7 +444,9 @@ class HistoryPlot(QWidget):
             return spec, back, seconds, history[-frame_count(seconds) :], seq
         spec = a.engine.spectrogram
         back = a.seek.value()
-        return spec, back, seconds, spec.view(seconds, back), spec.sequence - back
+        end = max(0, len(spec.frames) - back)
+        rows = list(spec.frames)[max(0, end - frame_count(seconds)) : end]
+        return spec, back, seconds, rows, spec.sequence - back
 
     def freeze(self, enabled):
         self.frozen = None
@@ -472,24 +474,87 @@ class HistoryPlot(QWidget):
         area = self.region()
         if not area.contains(pos) or not len(rows):
             return None
-        freq = 20 * (min(20000, spec.rate / 2) / 20) ** (
-            (pos.x() - area.left()) / area.width()
-        )
-        k = np.argmin(abs(np.log(spec.centers / freq)))
-        if HOP_MS * area.height() < seconds * 1000:
-            # Report the measured peak contributing to this pixel and its true age.
-            pixel = max(0, int(area.bottom()) - 1 - int(pos.y()))
-            bins = self.row_bins(len(rows), area.height(), seconds)
-            first, last = np.searchsorted(bins, [pixel, pixel + 1])
-            if first == last:
+        width, height = self.pixel_size(area, self.devicePixelRatioF())
+        top = min(20000, spec.rate / 2)
+        x = (pos.x() - area.left()) / area.width()
+        hz = 20 * (top / 20) ** x
+        mapping = BandPixels(spec.centers, width, top)
+        band, end = mapping.bands_at(min(width - 1, int(x * width)), hz, spec.centers)
+        fraction = (pos.y() - area.top()) / area.height()
+        pixel = max(0, height - 1 - int(fraction * height))
+        bins = self.row_bins(len(rows), height, seconds)
+        first, last = np.searchsorted(bins, [pixel, pixel + 1])
+        if first == last:
+            if HOP_MS * height <= 1000 * seconds:
                 return None
-            offset = max(range(first, last), key=lambda j: rows[-1 - j][k])
+            # Interpolated time rows resolve to the nearest measured frame.
+            age = (1 - fraction) * seconds
+            first = max(0, int(np.ceil(age / HOP_SECONDS - 0.5 - 1e-9)))
+            if first >= len(rows):
+                return None
+            last = first + 1
+        block = np.asarray(rows[::-1][first:last])[:, band:end]
+        dt, df = np.unravel_index(block.argmax(), block.shape)
+        return spec.centers[band + df], (back + first + dt) * HOP_SECONDS, block[dt, df]
+
+    @staticmethod
+    def pixel_size(area, dpr):
+        return max(1, round(area.width() * dpr)), max(1, round(area.height() * dpr))
+
+    def render_history(self, spec, rows, seq, seconds, levels, dpr, area):
+        width, height = self.pixel_size(area, dpr)
+        geometry = (spec, spec.ppo, width, height, levels, seconds, dpr)
+        key = geometry, seq, len(rows)
+        if key == self.cacheKey:
+            return
+        prior = self.cacheKey
+        same = prior and prior[0] == geometry
+        if not same:
+            self.mapping = BandPixels(spec.centers, width, min(20000, spec.rate / 2))
+        step = HOP_MS * height / (1000 * seconds)
+        rows = np.asarray(rows)
+        bins = self.row_bins(len(rows), height, seconds)
+        if step <= 1:
+            # Frame groups move with the endpoint. Reduce in measured dBFS.
+            starts = np.r_[0, np.flatnonzero(np.diff(bins)) + 1]
+            if len(starts) * 2 < len(rows):
+                groups = np.split(rows[::-1], starts[1:])
+                rows = np.stack([g.max(axis=0) for g in groups[::-1]])
+            else:
+                rows = np.maximum.reduceat(rows[::-1], starts, axis=0)[::-1]
+        advance = seq - prior[1] if same else 0
+        overlap = len(rows) - advance
+        if step > 1 and advance > 0 and 0 < overlap <= prior[2]:
+            tail = self.mapping.raster(rows[-advance:], levels)
+            self.rgb = np.concatenate((self.rgb[-overlap:], tail))
         else:
-            age = seconds * (area.bottom() - pos.y()) / area.height()
-            offset = max(0, int(np.ceil(age / HOP_SECONDS - 0.5 - 1e-9)))
-            if offset >= len(rows):
-                return None
-        return spec.centers[k], (back + offset) * HOP_SECONDS, rows[-1 - offset][k]
+            self.rgb = self.mapping.raster(rows, levels)
+        source = QImage(
+            self.rgb.data, width, len(rows), self.rgb.strides[0], QImage.Format_RGB32
+        )
+        if step <= 1:
+            self.image = source
+        else:
+            # Smooth only the gaps between measured times. Restore each exact
+            # row so a single-frame transient cannot vanish between pixels.
+            used = min(height, max(1, round((len(rows) - 0.5) * step)))
+            self.image = QImage(width, used, QImage.Format_RGB32)
+            painter = QPainter(self.image)
+            try:
+                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                painter.drawImage(
+                    QRectF(0, used - (len(rows) - 0.5) * step, width, len(rows) * step),
+                    source,
+                )
+            finally:
+                painter.end()
+            pixels = np.frombuffer(self.image.bits(), dtype=np.uint32).reshape(
+                used, width
+            )
+            # Qt may round the first half-covered scanline out of the image.
+            pixels[0] = self.rgb[0]
+            pixels[used - 1 - bins] = self.rgb[::-1]
+        self.cacheKey = key
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -525,62 +590,17 @@ class HistoryPlot(QWidget):
             p.drawLine(QPointF(x, y), QPointF(u, v))
 
         if len(rows):
-            geometry = (spec, spec.ppo, area.width(), area.height(), levels, seconds)
-            key = geometry, seq, len(rows)
-            # Map age from the newest frame, even while the buffer fills.
-            pixels_per_hop = HOP_MS * area.height() / (1000 * seconds)
-            compressed = pixels_per_hop < 1
-            if key != self.cacheKey:
-                rows = np.asarray(rows)
-                if compressed:
-                    # A frame belongs to exactly one display pixel. Keep peaks
-                    # and do not stretch a partial buffer over the entire plot.
-                    bins = self.row_bins(len(rows), area.height(), seconds)
-                    starts = np.r_[0, np.flatnonzero(np.diff(bins)) + 1]
-                    # Reduce contiguous row slices rather than walking each
-                    # frequency column with a full-row stride.
-                    if len(starts) * 2 < len(rows):
-                        groups = np.split(rows[::-1], starts[1:])
-                        rows = np.stack([g.max(axis=0) for g in groups[::-1]])
-                    else:
-                        rows = np.maximum.reduceat(rows[::-1], starts, axis=0)[::-1]
-                # Uncompressed frames have a 1:1 image row. Reuse only their
-                # exact overlap. Compressed peak groups shift with the endpoint.
-                prior = self.cacheKey
-                advance = seq - prior[1] if prior else 0
-                if (
-                    not compressed
-                    and advance > 0
-                    and prior[0] == geometry
-                    and 0 < len(rows) - advance <= prior[2]
-                ):
-                    tail = raster(
-                        rows[-advance:], spec.centers, int(area.width()), top, levels
-                    )
-                    rgb = np.concatenate((self.rgb[-(len(rows) - advance) :], tail))
-                else:
-                    rgb = raster(rows, spec.centers, int(area.width()), top, levels)
-                self.rgb = rgb if not compressed else None
-                self.image = QImage(
-                    rgb.data,
-                    rgb.shape[1],
-                    len(rows),
-                    rgb.strides[0],
-                    QImage.Format_RGB888,
-                ).convertToFormat(QImage.Format_RGB32)
-                self.cacheKey = key
-            step = 1 if compressed else pixels_per_hop
-            height = self.image.height() * step
-            bottom = area.bottom() + (0 if compressed else step / 2)
+            dpr = p.device().devicePixelRatioF()
+            self.render_history(spec, rows, seq, seconds, levels, dpr, area)
             p.save()
             p.setClipRect(area)
-            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, False)
             p.drawImage(
                 QRectF(
                     area.left(),
-                    bottom - height,
-                    area.width(),
-                    height,
+                    area.bottom() - self.image.height() / dpr,
+                    self.image.width() / dpr,
+                    self.image.height() / dpr,
                 ),
                 self.image,
             )

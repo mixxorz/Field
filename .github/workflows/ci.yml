@@ -34,20 +34,20 @@ jobs:
         run: python packaging_src/asio.py
       - run: python -m unittest -v
       - if: runner.os == 'Windows'
-        name: Check the closed channel selector at 100%, 125% and 150%
+        name: Check native spectrogram and channel selector scaling
         env:
           QT_QPA_PLATFORM: windows
         run: |
-          foreach ($scale in '1','1.25','1.5') {
+          foreach ($scale in '1','1.25','1.5','2') {
             $env:QT_SCALE_FACTOR=$scale
-            python -m unittest test_input_switch.CombinedInputs.test_single_picker_asio_channel_and_return
-            if ($LASTEXITCODE) {throw "Picker at $scale"}
+            python -m unittest test_native_spectrogram test_input_switch.CombinedInputs.test_single_picker_asio_channel_and_return
+            if ($LASTEXITCODE) {throw "Display at $scale"}
           }
       - if: runner.os == 'macOS'
         name: Exercise live input picker on Cocoa with a delayed test driver
         env:
           QT_QPA_PLATFORM: cocoa
-        run: python -m unittest -v test_input_switch
+        run: python -m unittest -v test_input_switch test_native_spectrogram
       - run: python field.py --smoke --spectrogram --require-driver
         env:
           QT_QPA_PLATFORM: ${{ runner.os == 'macOS' && 'cocoa' || 'offscreen' }}
