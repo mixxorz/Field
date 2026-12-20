@@ -12,7 +12,17 @@ function Build-Msi($Ver,$File) {
 }
 function Confirm-Setup($process) {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $deadline = (Get-Date).AddSeconds(30)
+    if (!('SetupButton' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SetupButton {
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+'@
+    }
+    $deadline = (Get-Date).AddSeconds(60)
     while (!$process.HasExited -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 250
         $process.Refresh()
@@ -26,7 +36,9 @@ function Confirm-Setup($process) {
                 $finish = $controls | Where-Object {$_.Current.Name -eq 'Finish'} | Select-Object -First 1
                 if (!$finish) {continue}
                 Write-Host "Verified completion screen: $labels"
-                $finish.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                # Windows Installer buttons do not always expose UIA InvokePattern.
+                $handle = $finish.Current.NativeWindowHandle
+                if (!$handle -or ![SetupButton]::PostMessage($handle, 0x00F5, 0, 0)) {throw 'Cannot click Finish'}
                 return
             }
         } catch [System.Windows.Automation.ElementNotAvailableException] {
