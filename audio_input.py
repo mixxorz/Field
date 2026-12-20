@@ -100,6 +100,7 @@ class AudioInput:
 
     def __init__(self, driver=None, *, asio=False):
         self.asio = asio
+        self.remote = None
         self.unavailable = []
         self._driver = driver
         self._stream = None  # accessed on the worker only
@@ -171,9 +172,7 @@ class AudioInput:
                 sd._terminate()
             sd._initialize()
         if self.asio and not any(h["name"] == "ASIO" for h in sd.query_hostapis()):
-            raise RuntimeError(
-                "ASIO unavailable. Use the Windows MSI's Field (ASIO) shortcut."
-            )
+            raise RuntimeError("ASIO host unavailable. Check your Field installation.")
         devices = []
         unavailable = []
         for d in sd.query_devices():
@@ -202,6 +201,10 @@ class AudioInput:
         return devices
 
     def _open(self, packets, device, maximum, block):
+        if device < 0:
+            self.remote.open(packets, -device - 1, maximum, block)
+            self._stream = self.remote
+            return
         sd = self._driver
         count = packets.ch + 1
         settings = dict(device=device, samplerate=packets.rate, dtype="float32")
@@ -244,7 +247,9 @@ class AudioInput:
 
     def _close(self):
         stream, self._stream = self._stream, None
-        if stream is not None:
+        if stream is not None and stream is self.remote:
+            stream.close()
+        elif stream is not None:
             try:
                 stream.abort()
             finally:

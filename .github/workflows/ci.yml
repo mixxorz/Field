@@ -33,6 +33,16 @@ jobs:
       - if: runner.os == 'Windows'
         run: python packaging_src/asio.py
       - run: python -m unittest -v
+      - if: runner.os == 'Windows'
+        name: Check the closed channel selector at 100%, 125% and 150%
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          foreach ($scale in '1','1.25','1.5') {
+            $env:QT_SCALE_FACTOR=$scale
+            python -m unittest test_input_switch.CombinedInputs.test_single_picker_asio_channel_and_return
+            if ($LASTEXITCODE) {throw "Picker at $scale"}
+          }
       - if: runner.os == 'macOS'
         name: Exercise live input picker on Cocoa with a delayed test driver
         env:

@@ -14,7 +14,7 @@ PySide6 Essentials, Shiboken6 and Qt 6.12.1 are provided under their open-source
   SHA-256 `0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300`
 * https://doc.qt.io/qt-6/licenses-used-in-qt.html
 
-Python is distributed under the PSF license, PyInstaller under the GPL with its bootloader exception. Other notices accompany this directory under third-party, including NumPy, SciPy, their BLAS and compiler runtime notices, CFFI, pycparser, python-sounddevice and PyNaCl. PortAudio and libsodium notices are included here. The standard Windows launch uses the original PortAudio DLL without ASIO. Intel and ARM64 Mach-O slices of the locked scientific and CFFI wheels are combined with lipo without changing their source.
+Python is distributed under the PSF license, PyInstaller under the GPL with its bootloader exception. Other notices accompany this directory under third-party, including NumPy, SciPy, their BLAS and compiler runtime notices, CFFI, pycparser, python-sounddevice and PyNaCl. PortAudio and libsodium notices are included here. The main Windows process uses the original PortAudio DLL without ASIO. The isolated ASIO process uses the source build below. Intel and ARM64 Mach-O slices of the locked scientific and CFFI wheels are combined with lipo without changing their source.
 
 
 ## Using and replacing the runtime

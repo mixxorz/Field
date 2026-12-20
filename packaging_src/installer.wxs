@@ -44,7 +44,6 @@
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="Menu" Guid="18A84671-E17C-4388-9232-4270C31A780B">
-        <Shortcut Id="LaunchFieldASIO" Name="Field (ASIO)" Target="[INSTALLDIR]Field.exe" Arguments="--asio" WorkingDirectory="INSTALLDIR" />
         <Shortcut Id="LaunchField" Name="Field" Target="[INSTALLDIR]Field.exe" WorkingDirectory="INSTALLDIR" />
         <RegistryValue Root="HKCU" Key="Software\Field\Installer" Name="Version" Type="string" Value="$(Version)" KeyPath="yes"/>
       </Component>

@@ -474,3 +474,111 @@ class AsioInput(unittest.TestCase):
             self.assertAlmostEqual(rows[-1][1][0], -23.01, delta=0.12)
             w.stop()
             wait_input(w)
+
+
+def stalled_asio(pipe):
+    import time
+
+    time.sleep(20)
+
+
+def fixture_asio(pipe):
+    # No ASIO registration. Exercise the real subprocess boundary and stream.
+    import time
+
+    pipe.send(([("ASIO / SoundGrid fixture", (8, 128, 48000))], []))
+    while True:
+        request = pipe.recv()
+        if request is None:
+            return
+        assert request == (8, 128, 43, 48000, 960), request
+        pipe.send("started")
+        wave = tone()[:960].astype("float32")
+        start = time.time()
+        n = 0
+        while not pipe.poll(0.02):
+            n += 1
+            pipe.send((time.monotonic(), (start + n / 50, wave, False, n)))
+        assert pipe.recv() == "stop"
+        pipe.send("stopped")
+
+
+class CombinedInputs(unittest.TestCase):
+    def open(self, target, timeout=10):
+        from asio_host import AsioHost
+
+        prefs = QSettings(
+            QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
+        )
+        prefs.clear()
+        self.addCleanup(prefs.clear)
+        prefs.setValue("asioDevice", '"ASIO / SoundGrid fixture"')
+        self.driver = Driver()
+        self.remote = AsioHost(target, timeout)
+        w = field.Field(driver=self.driver, remote=self.remote)
+        w.resize(960, 540)
+        w.show()
+        self.addCleanup(self.close, w)
+        wait_input(w)
+        return w
+
+    def close(self, w):
+        w.close()
+        wait_input(w)
+        self.remote.worker.shutdown(wait=True)
+
+    def wait(self, predicate):
+        for _ in range(600):
+            if predicate():
+                return
+            QTest.qWait(20)
+        self.assertTrue(predicate())
+
+    def test_stalled_asio_does_not_block_regular_input(self):
+        w = self.open(stalled_asio, 1.5)
+        self.assertIsNotNone(w.asioProbe)
+        w.device.setCurrentIndex(0)
+        w.run.click()
+        wait_input(w)
+        self.assertEqual(len(self.driver.streams), 1)
+        send(self.driver.streams[-1])
+        w.poll()
+        self.assertEqual(w.status.text(), "LIVE")
+        w.device.setCurrentIndex(1)
+        w.run.click()
+        self.wait(lambda: w.asioProbe is None)
+        self.assertTrue(w.engine.ticks)
+        self.assertEqual(w.status.text(), "DEMO")
+        self.assertIn("ASIO unavailable", w.device.itemText(w.device.count() - 1))
+        self.assertIsNone(self.remote.process)
+
+    def test_single_picker_asio_channel_and_return(self):
+        w = self.open(fixture_asio)
+        self.wait(lambda: w.asioProbe is None)
+        self.assertEqual(w.device.currentText(), "ASIO / SoundGrid fixture")
+        self.assertEqual(w.device.itemText(0), "Test / USB")
+        self.assertEqual(w.ch.count(), 128)
+        width = w.ch.width()
+        for ch in [44, 128, 44]:
+            w.ch.setCurrentIndex(ch - 1)
+            QTest.qWait(25)
+            self.assertEqual(w.ch.width(), width)
+            self.assertGreaterEqual(
+                width, w.ch.fontMetrics().horizontalAdvance(w.ch.currentText()) + 38
+            )
+            self.assertEqual(w.width(), 960)
+            import os
+            if os.environ.get("FIELD_PICKER_EVIDENCE"):
+                w.ch.grab().save(f"Field-Ch{ch}.png")
+        self.assertFalse(self.driver.streams)
+        w.run.click()
+        self.wait(lambda: w.engine.ticks > 0)
+        self.assertEqual(w.status.text(), "LIVE")
+        self.assertAlmostEqual(w.engine.level["Z", "Peak"], -20, delta=0.1)
+        w.refresh.click()
+        self.wait(lambda: not w.audio.operation and w.asioProbe is None)
+        self.assertEqual(w.ch.currentText(), "Ch 44")
+        w.device.setCurrentIndex(0)
+        w.run.click()
+        wait_input(w)
+        self.assertEqual(len(self.driver.streams), 1)

@@ -87,7 +87,7 @@ function Test-Launch {
     if ($LASTEXITCODE) {throw 'Incorrect executable icon'}
     Write-Host "Testing shortcut target $($item.TargetPath)"
     if (Test-Path Field-live.png) {Move-Item Field-live.png prior-live.png}
-    $p = Start-Process $item.TargetPath -ArgumentList '--smoke --spectrogram --require-driver --require-updater' -PassThru
+    $p = Start-Process $item.TargetPath -ArgumentList '--smoke --spectrogram --require-driver --require-asio --require-updater' -PassThru
     if (!$p.WaitForExit(90000)) {
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $window = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
@@ -111,14 +111,10 @@ if (!(Test-Path $desktop) -or $desktopItem.TargetPath -ne "$path\Field.exe") {th
 Write-Host "Verified desktop shortcut to $($desktopItem.TargetPath)"
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
-$asio = (New-Object -ComObject WScript.Shell).CreateShortcut($asioLink)
-if ($asio.TargetPath -ne "$path\Field.exe" -or $asio.Arguments -ne '--asio') {throw 'ASIO shortcut'}
+if (Test-Path $asioLink) {throw "Legacy ASIO shortcut left behind"}
 $dll = "$path\_internal\_sounddevice_data\portaudio-binaries\libportaudio64bit-asio.dll"
 if ((Get-FileHash $dll).Hash -ne (Get-FileHash 'build/libportaudio64bit-asio.dll').Hash) {throw 'ASIO DLL mismatch'}
-Move-Item Field-live.png standard-live.png
-$p = Start-Process $asio.TargetPath -ArgumentList "$($asio.Arguments) --smoke --require-driver --require-updater" -PassThru
-if (!$p.WaitForExit(90000) -or $p.ExitCode -or !(Test-Path Field-live.png)) {throw 'Installed ASIO host smoke failed'}
-Write-Host 'Verified installed Field (ASIO) shortcut target and ASIO host discovery'
+Write-Host 'Verified single Field shortcut target and isolated ASIO host discovery'
 if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
 foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
     if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}

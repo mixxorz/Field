@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import sys, time, json, hashlib
+
+if __name__ == "__main__" and sys.platform == "win32":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+
 from pathlib import Path
 import numpy as np
 from PySide6.QtWidgets import *
@@ -259,7 +265,7 @@ def calibration(ref, level, over):
 
 
 class Field(QWidget):
-    def __init__(self, demo=False, *, driver=None, asio=False):
+    def __init__(self, demo=False, *, driver=None, asio=False, remote=None):
         super().__init__()
         self.deviceKey = "asioDevice" if asio else "device"
         self.setWindowTitle(
@@ -272,6 +278,12 @@ class Field(QWidget):
             QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
         )
         self.audio = AudioInput(driver, asio=asio)
+        self.audio.remote = remote
+        self.asioProbe = None
+        self.asioReady = False
+        self.asioTimer = QTimer(self)
+        self.asioTimer.setInterval(50)
+        self.asioTimer.timeout.connect(self.checkAsio)
         self.index = None
         self.exitPending = self.recordPending = False
         self.keepDemo = self.driverReady = False
@@ -523,8 +535,69 @@ class Field(QWidget):
         self.keepDemo = False
         self.driverReady = False
         self.status.setToolTip("")
+        if self.audio.remote:
+            self.asioReady = False
+            self.asioProbe = None
         self.audio.scan(refresh)
         self.syncInputControls()
+
+    def preferredDevice(self):
+        return self.get(
+            self.deviceKey, self.get("asioDevice", "") if self.audio.remote else ""
+        )
+
+    def probeAsio(self):
+        # Run only after the previous stream has closed on the audio worker.
+        if self.audio.remote:
+            self.asioProbe = self.audio.remote.scan()
+            self.asioTimer.start()
+
+    def checkAsio(self):
+        if self.audio.operation == "scan" or not self.asioProbe.done():
+            return
+        self.asioTimer.stop()
+        try:
+            devices, notes = self.asioProbe.result()
+            self.asioReady = True
+        except Exception as error:
+            devices, notes = [], [f"ASIO unavailable · {error or 'Refresh to retry'}"]
+        self.asioProbe = None
+        # Append without rebuilding the active regular input, calibration or log.
+        names = [name for name, _ in devices]
+        box = self.device
+        box.blockSignals(True)
+        if box.itemData(box.count() - 1) is None:
+            box.removeItem(box.count() - 1)
+        for name, (index, count, rate) in devices:
+            at = box.count() - 1  # immediately before Demo
+            if names.count(name) > 1:
+                self.ambiguous.add(at)
+                name += f" #{index}"
+            # Negative IDs are local to the helper. Never pass them to PortAudio.
+            box.insertItem(at, name, (-index - 1, count, rate))
+        self.addInputNotes(notes)
+        box.blockSignals(False)
+        if (
+            not self.keepDemo
+            and self.index is None
+            and not self.timer.isActive()
+            and not self.log
+        ):
+            saved = self.preferredDevice()
+            at = box.findText(saved) if saved else 0
+            if at >= 0 and box.itemData(at) is not None:
+                box.setCurrentIndex(at)
+        self.syncInputControls()
+
+    def addInputNotes(self, notes):
+        for reason in notes:
+            self.device.addItem(reason)
+            item = self.device.model().item(self.device.count() - 1)
+            item.setEnabled(False)
+            item.setToolTip(reason)
+        if notes:
+            width = self.device.view().sizeHintForColumn(0)
+            self.device.view().setMinimumWidth(min(580, max(0, width + 28)))
 
     def installDevices(self, devices):
         self.device.blockSignals(True)
@@ -538,25 +611,21 @@ class Field(QWidget):
                 i, names[i] + " #" + str(self.device.itemData(i)[0])
             )
         self.device.addItem("Demo signal · synthetic", (None, 1, 48000))
-        idx = self.device.findText(self.get(self.deviceKey, ""))
+        idx = self.device.findText(self.preferredDevice())
         keep = self.keepDemo
-        if keep or (idx < 0 and self.get(self.deviceKey, "")):
+        if keep or (idx < 0 and self.preferredDevice()):
             idx = self.device.count() - 1
         self.noAsioInputs = self.driverReady and self.audio.asio and not devices
         if self.driverReady:
-            for reason in self.audio.unavailable:
-                self.device.addItem(reason)
-                item = self.device.model().item(self.device.count() - 1)
-                item.setEnabled(False)
-                item.setToolTip(reason)
-        if self.audio.asio:
-            width = self.device.view().sizeHintForColumn(0)
-            self.device.view().setMinimumWidth(min(580, max(0, width + 28)))
+            self.addInputNotes(self.audio.unavailable)
+        if self.audio.remote and self.asioProbe:
+            self.addInputNotes(["Scanning ASIO…"])
         self.device.setCurrentIndex(max(0, idx))
         self.device.setToolTip(self.device.currentText())
         self.device.blockSignals(False)
         if not keep:
             self.select()
+            self.keepDemo = False
 
     def select(self):
         self.keepDemo = self.device.currentData()[0] is None
@@ -564,11 +633,17 @@ class Field(QWidget):
         self.index, n, self.rate = self.device.currentData()
         self.ch.blockSignals(True)
         self.ch.clear()
-        self.ch.addItems(["Ch " + str(i + 1) for i in range(n)])
+        labels = [f"Ch {i+1}" for i in range(n)]
+        self.ch.addItems(labels)
+        self.ch.ensurePolished()
+        # Left padding, text, separation and the fixed right-hand chevron.
+        self.ch.setFixedWidth(
+            max(map(self.ch.fontMetrics().horizontalAdvance, labels)) + 42
+        )
         self.channelkey = "channels/" + key(self.device.currentText(), 0, self.rate)
         fallback = (
             self.get("channel", 0)
-            if self.device.currentText() == self.get(self.deviceKey, "")
+            if self.device.currentText() == self.preferredDevice()
             else 0
         )
         self.ch.setCurrentIndex(
@@ -886,7 +961,7 @@ class Field(QWidget):
         hardware = self.index is not None
         self.run.setEnabled(not (hardware and op in ("scan", "close")))
         self.record.setEnabled(not (hardware and op))
-        self.refresh.setEnabled(self.log is None and not op)
+        self.refresh.setEnabled(self.log is None and not op and self.asioProbe is None)
         if self.timer.isActive():
             return
         status = {
@@ -907,6 +982,7 @@ class Field(QWidget):
             if operation == "open":
                 self.stop()
             elif operation == "scan":
+                self.probeAsio()
                 self.installDevices([])
             self.syncInputControls()
             if not self.timer.isActive():
@@ -924,6 +1000,7 @@ class Field(QWidget):
             return
         if op == "scan":
             self.driverReady = True
+            self.probeAsio()
             self.installDevices(data)
         elif op == "open":
             self.timer.start(10)
@@ -1397,6 +1474,9 @@ class Field(QWidget):
             self.setEnabled(False)
             event.ignore()
             return
+        self.asioTimer.stop()
+        if self.audio.remote:
+            self.audio.remote.dispose()
         self.audio.dispose()
         event.accept()
 
@@ -1423,16 +1503,14 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     smoke = "--smoke" in sys.argv
-    asio = sys.platform == "win32" and "--asio" in sys.argv
+    remote = None
     if sys.platform == "win32":
-        # sounddevice tests for presence of the variable, even when set to "0".
         import os
+        from asio_host import AsioHost
 
-        if asio:
-            os.environ["SD_ENABLE_ASIO"] = "1"
-        else:
-            os.environ.pop("SD_ENABLE_ASIO", None)
-    w = Field(smoke or "--demo" in sys.argv, asio=asio)
+        os.environ.pop("SD_ENABLE_ASIO", None)
+        remote = AsioHost()
+    w = Field(smoke or "--demo" in sys.argv, remote=remote)
     if "--spectrogram" in sys.argv:
         w.mode.setCurrentIndex(2)
     w.show()
@@ -1440,6 +1518,9 @@ def main():
 
         def verify():
             try:
+                if "--require-asio" in sys.argv and w.asioProbe is not None:
+                    captureTimer.start(250)
+                    return
                 number = w.cards[0][3]
                 assert (
                     Reading.family == "Kode Mono"
@@ -1464,13 +1545,8 @@ def main():
                     w.mode.setCurrentIndex(0)
                     app.processEvents()
                 assert w.grab().save("Field-live.png")
-                if asio and w.driverReady and w.noAsioInputs:
-                    w.run.click()
-                    assert w.status.text() == "No ASIO inputs"
-                    assert (
-                        w.device.count() > 1
-                        and not w.device.model().item(1).isEnabled()
-                    )
+                if "--require-asio" in sys.argv:
+                    assert w.asioReady, "Isolated ASIO discovery did not complete"
                 if sys.stdout:
                     print("PASS: entry point, demo, FFT, Qt render", flush=True)
                 w.close()
