@@ -5,15 +5,50 @@ $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field.lnk'
 if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
+.\.build-tools\wix.exe extension add WixToolset.UI.wixext/5.0.2
+if ($LASTEXITCODE) {throw 'WiX UI extension install'}
 function Build-Msi($Ver,$File) {
     Write-Host "Building version $Ver"
-    .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -d "Payload=$pwd\dist\Field" -o $File packaging_src/installer.wxs
+    .\.build-tools\wix.exe build -ext WixToolset.UI.wixext -arch x64 -d "Version=$Ver" -d "Payload=$pwd\dist\Field" -o $File packaging_src/installer.wxs
     if ($LASTEXITCODE -or (Get-Item $File).Length -lt 10MB) {throw "WiX build failed or empty installer"}
 }
-function Run-Installer($Action,$File) {
-    Write-Host "Windows Installer $Action $File"
-    $process = Start-Process msiexec.exe -ArgumentList @($Action,"`"$File`"",'/qn','/norestart','/l*v','installer.log') -PassThru -Wait
-    if ($process.ExitCode) {Select-String 'Return value 3' -Path installer.log -Context 10; throw "MSI $($process.ExitCode)"}
+function Confirm-Setup($process) {
+    Add-Type -AssemblyName UIAutomationClient
+    $deadline = (Get-Date).AddSeconds(120)
+    while (!$process.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $process.Refresh()
+        if (!$process.MainWindowHandle) {continue}
+        try {
+            $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+            $controls = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            $labels = @($controls | ForEach-Object {$_.Current.Name})
+            if ($labels -like 'Field is installed.*Start menu*') {
+                $finish = $controls | Where-Object {$_.Current.Name -eq 'Finish'} | Select-Object -First 1
+                if (!$finish) {continue}
+                Write-Host "Verified completion screen: $labels"
+                $finish.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                return
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # The progress dialog can disappear while we inspect it.
+        }
+    }
+    throw "Missing interactive installer confirmation: $labels"
+}
+function Run-Installer($Action,$File,[switch]$Interactive) {
+    Write-Host "Windows Installer $Action $File interactive=$Interactive"
+    $log = "installer-$([IO.Path]::GetFileNameWithoutExtension($File))-$($Action.TrimStart('/')).log"
+    $options = @($Action,"`"$File`"",'/norestart','/l*v',$log)
+    if (!$Interactive) {$options += '/qn'}
+    $process = Start-Process msiexec.exe -ArgumentList $options -PassThru
+    try {
+        if ($Interactive) {Confirm-Setup $process}
+        if (!$process.WaitForExit(120000) -or $process.ExitCode) {throw "MSI $($process.ExitCode)"}
+    } catch {
+        Select-String 'Return value 3|MainEngineThread is returning|ExitDialog|FatalError' -Path $log -Context 2
+        throw
+    }
 }
 function Test-Launch {
     $item = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
@@ -35,9 +70,9 @@ function Test-Launch {
 $msi="$pwd\out\Field-x64.msi"
 Build-Msi '0.1.0' "$pwd\prior.msi"
 Build-Msi $env:VERSION $msi
-Run-Installer /i "$pwd\prior.msi"
+Run-Installer /i "$pwd\prior.msi" -Interactive
 Test-Launch
-Run-Installer /i $msi
+Run-Installer /i $msi -Interactive
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
 if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}

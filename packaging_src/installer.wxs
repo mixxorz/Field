@@ -5,6 +5,25 @@
     <!-- Start menu uses the target executable's embedded multi-size icon. -->
     <MajorUpgrade DowngradeErrorMessage="A newer Field version is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <!-- Interactive installs should end with an explicit result. No launch custom
+         action: opening the app remains the user's choice, including on upgrade. -->
+    <UIRef Id="WixUI_Common" />
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Field is installed. Open the Start menu and search for Field to launch it." />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="ExitDialog" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" />
+    </UI>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs"><Directory Id="INSTALLDIR" Name="Field" ComponentGuidGenerationSeed="02B04F8E-75F1-42C9-85A2-CF41EBCA79EF" /></Directory>
     </StandardDirectory>
