@@ -116,7 +116,7 @@ class AsioHost:
                     try:
                         packets.put_nowait(packet)
                     except queue.Full:
-                        pass  # sequence breaks are handled by the same gap detector
+                        packets.dropped = packet[3]
         except (EOFError, OSError):
             return
 

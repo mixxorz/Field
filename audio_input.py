@@ -48,6 +48,7 @@ class InputPackets(queue.Queue):
         self.frames = 0
         self.prev_adc = self.prev_current = self.prev_data = None
         self.sequence = 0
+        self.dropped = 0
         self.retired = False
 
     def callback(self, data, frames, timing, status):
@@ -92,7 +93,7 @@ class InputPackets(queue.Queue):
         try:
             self.put_nowait((timestamp, samples, bool(gap), self.sequence))
         except queue.Full:
-            pass
+            self.dropped = self.sequence
 
 
 class AudioInput:

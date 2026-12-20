@@ -454,7 +454,7 @@ class AsioInput(unittest.TestCase):
         driver.hold("terminate")
         audio = field.AudioInput(driver, asio=True)
         audio.scan(False)
-        with self.assertRaisesRegex(RuntimeError, "ASIO unavailable"):
+        with self.assertRaisesRegex(RuntimeError, "ASIO host unavailable"):
             audio._future.result(timeout=3)
         audio.dispose()
         try:

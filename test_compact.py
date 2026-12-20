@@ -207,6 +207,11 @@ class CompactTests(unittest.TestCase):
             x.accessibleName(): x for x in w.graphPanel.findChildren((QSpinBox))
         }
         bottom = controls["Bottom dBFS"]
+        w.graphPanel.layout().activate()
+        done = w.graphPanel.layout().itemAtPosition(4, 3).widget()
+        self.assertFalse(
+            done.geometry().intersects(controls["History duration"].geometry())
+        )
         self.assertEqual(bottom.value(), -80)
         bottom.setValue(-106)
         self.assertEqual(w.rta.grab().toImage(), old)

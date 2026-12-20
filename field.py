@@ -577,6 +577,7 @@ class Field(QWidget):
         box.blockSignals(True)
         if box.itemData(box.count() - 1) is None:
             box.removeItem(box.count() - 1)
+        self.noAsioInputs = self.asioReady and not devices and box.count() == 1
         for name, (index, count, rate) in devices:
             at = box.count() - 1  # immediately before Demo
             if names.count(name) > 1:
@@ -920,7 +921,10 @@ class Field(QWidget):
             if self.timer.isActive() and hasattr(self, "pending"):
                 # Drain any overflow or clip received while the dialog was open.
                 self.poll()
-                if time.monotonic() - self.pending.arrived > 0.25:
+                if (
+                    time.monotonic() - self.pending.arrived > 0.25
+                    or self.pending.dropped > self.expected
+                ):
                     return self.warn("Wait for a continuous live input.")
                 e = self.engine
             if not self.timer.isActive() or e.ticks < 50:
@@ -1273,7 +1277,7 @@ class Field(QWidget):
         bounds()
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
-        layout.addWidget(done, 3, 3)
+        layout.addWidget(done, 4, 3)
         panel.adjustSize()
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()
