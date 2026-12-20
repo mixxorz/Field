@@ -6,7 +6,9 @@ $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Field.l
 if ((Test-Path $path) -or (Test-Path $link) -or (Test-Path $desktop)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
-clang-cl /nologo /LD /MT /O1 /EHsc packaging_src/desktop.cpp /link /OUT:.build-tools\desktop.dll shell32.lib ole32.lib advapi32.lib user32.lib uuid.lib
+$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vs) {throw 'Visual C++ tools missing'}
+cmd.exe /d /c "call `"$vs\Common7\Tools\VsDevCmd.bat`" -no_logo -arch=x64 && cl /nologo /LD /MT /O1 /EHsc packaging_src/desktop.cpp /Fo.build-tools\desktop.obj /link /OUT:.build-tools\desktop.dll shell32.lib ole32.lib advapi32.lib user32.lib uuid.lib"
 if ($LASTEXITCODE) {throw 'Desktop shortcut actions'}
 function Build-Msi($Ver,$File) {
     Write-Host "Building version $Ver"
