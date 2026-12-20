@@ -20,6 +20,8 @@ from audio_input import AudioInput
 from update_ui import SoftwareUpdates
 from controls import STYLE, Selector, IntegerInput, DecimalInput
 
+BANDING = (48, 24, 12, 6, 3, 1)
+
 
 class Reading(QLabel):
     """Fixed cells keep the decimal and each digit stationary, including with fallback fonts."""
@@ -295,6 +297,7 @@ class Field(QWidget):
         self.rng = np.random.default_rng(21)
         self.opts = {k: v[0] for k, v in defaults.items()}
         old = self.get("plot", {})
+        existing = any(self.settings.contains(k) for k in ("plot", "band", "specPPO"))
         self.opts.update({k: v for k, v in old.items() if k in defaults})
         top = self.opts["Top dBFS"]
         if type(top) is not int or not -80 <= top <= 30:
@@ -323,7 +326,7 @@ class Field(QWidget):
             self.opts["History s"] = defaults["History s"][0]
         lo, hi = old.get("Floor"), old.get("Ceiling")
         if not (type(lo) is int and type(hi) is int and -150 <= lo < hi <= 10):
-            lo, hi = DEFAULT_LEVELS
+            lo, hi = (-90, -20) if existing else DEFAULT_LEVELS
         self.opts.update(Floor=lo, Ceiling=hi)
         if old != self.opts:
             self.put("plot", self.opts)
@@ -457,10 +460,19 @@ class Field(QWidget):
         self.panel.setStyleSheet(".QWidget {background:transparent}")
         plots = QVBoxLayout(self.panel)
         plots.setContentsMargins(0, 0, 0, 0)
-        self.band = combo(
-            ["1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct", "1 oct"],
-            self.get("band", 1),
-        )
+
+        # Old profiles used independent indices, including 48 pts/oct by default.
+        def savedBand(key, fallback):
+            idx = self.get(key, fallback)
+            return idx if type(idx) is int and 0 <= idx < len(BANDING) else fallback
+
+        band = savedBand("band", 1)
+        spec = savedBand("specPPO", 0 if existing else band)
+        savedLink = self.get("linkBanding", None)
+        self.linkBanding = savedLink is not False and band == spec
+        if savedLink is not self.linkBanding:
+            self.put("linkBanding", self.linkBanding)
+        self.band = combo([f"1/{n} oct" if n > 1 else "1 oct" for n in BANDING], band)
         self.avg = combo(["Fast", "Slow", "None"], self.get("avg", 0))
         self.band.setAccessibleName("Banding")
         self.avg.setAccessibleName("Averaging")
@@ -486,9 +498,8 @@ class Field(QWidget):
         self.seek.setInvertedAppearance(True)
         self.seek.setRange(0, 0)
         self.seek.valueChanged.connect(self.water.update)
-        self.ppo = combo(
-            [f"{n} pts/oct" for n in (48, 24, 12, 6, 3, 1)], self.get("specPPO", 0)
-        )
+        self.ppo = combo([f"{n} pts/oct" for n in BANDING], spec)
+        self.ppo.setAccessibleName("Spectrogram banding")
         self.ppo.currentIndexChanged.connect(self.configureHistory)
         self.hold = button("Pause")
         self.hold.setCheckable(True)
@@ -725,10 +736,19 @@ class Field(QWidget):
             else f"CALIBRATED  ·  +{self.offset:.2f} dB"
         )
 
+    def setBandingLink(self, enabled):
+        self.linkBanding = enabled
+        self.put("linkBanding", enabled)
+        if enabled:
+            self.ppo.setCurrentIndex(self.band.currentIndex())
+
     def reband(self):
-        self.put("band", self.band.currentIndex())
-        self.engine.bands([48, 24, 12, 6, 3, 1][self.band.currentIndex()])
-        self.update()
+        idx = self.band.currentIndex()
+        self.put("band", idx)
+        self.engine.bands(BANDING[idx])
+        if self.linkBanding and self.ppo.currentIndex() != idx:
+            self.ppo.setCurrentIndex(idx)
+        self.rta.update()
 
     def latest(self):
         self.hold.setChecked(False)
@@ -738,7 +758,9 @@ class Field(QWidget):
         self.latest()
         idx = self.ppo.currentIndex()
         self.put("specPPO", idx)
-        self.engine.spectrogram.configure([48, 24, 12, 6, 3, 1][idx])
+        self.engine.spectrogram.configure(BANDING[idx])
+        if self.linkBanding and self.band.currentIndex() != idx:
+            self.band.setCurrentIndex(idx)
         self.water.cacheKey = None
         self.display()
 
@@ -1314,7 +1336,16 @@ class Field(QWidget):
         bottom.valueChanged.connect(editRange)
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
-        layout.addWidget(done, 4, 2)
+        link = QCheckBox("Link plot banding")
+        link.setStyleSheet(
+            "QCheckBox::indicator:unchecked {border: 1px solid #858890; border-radius: 3px;"
+            "background: #1c1e22; width: 12px; height: 12px}"
+        )
+        link.setChecked(self.linkBanding)
+        link.setToolTip("Use RTA banding for both plots, then change either one.")
+        link.toggled.connect(self.setBandingLink)
+        layout.addWidget(link, 5, 0, 1, 2)
+        layout.addWidget(done, 5, 2)
         panel.adjustSize()
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()

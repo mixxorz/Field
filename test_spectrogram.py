@@ -17,7 +17,7 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(starts.tolist(), [1, 2, 4, 8])
         self.assertTrue(np.allclose(centers, [17.578125, 35.15625, 70.3125, 140.625]))
         self.assertEqual(
-            color_map([-110, -90, -55, -20, 0], DEFAULT_LEVELS).tolist(),
+            color_map([-110, -66, -48, -30, 0], DEFAULT_LEVELS).tolist(),
             [
                 [10, 11, 17],
                 [10, 11, 17],
@@ -50,7 +50,7 @@ class SpectrogramTests(unittest.TestCase):
         plot = w.water
         arrows = plot.bounds
         spec = w.engine.spectrogram
-        data = np.repeat(np.array([-115.0, -90.0, -55.0, -20.0, -3.0]), 11)
+        data = np.repeat(np.array([-115.0, -66.0, -48.0, -30.0, -3.0]), 11)
         for value in data:
             spec.frames.append(np.full(len(spec.centers), value, dtype=np.float32))
         spec.sequence = len(data)
@@ -88,12 +88,12 @@ class SpectrogramTests(unittest.TestCase):
             return arrow, arrow.mapFromGlobal(globalTarget)
 
         target = move("Floor", -70)
-        self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-70, -20))
-        self.assertEqual(sample(2.16), tuple(color_map([-55], (-70, -20))[0]))
+        self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-70, -30))
+        self.assertEqual(sample(2.16), tuple(color_map([-48], (-70, -30))[0]))
         QTest.mouseRelease(target[0], Qt.LeftButton, pos=target[1])
         target = move("Ceiling", -40)
         self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-70, -40))
-        self.assertEqual(sample(2.16), expected[2])
+        self.assertEqual(sample(2.16), tuple(color_map([-48], (-70, -40))[0]))
         QTest.mouseRelease(target[0], Qt.LeftButton, pos=target[1])
         target = move("Floor", -28)
         self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-41, -40))
@@ -193,9 +193,9 @@ class SpectrogramTests(unittest.TestCase):
             QTest.mouseRelease(window, Qt.LeftButton, pos=end)
             self.assertFalse(arrow.dragging)
 
-        drag(upper, -42)
-        self.assertEqual((upper.value(), lower.value()), (10, -90))
-        drag(lower, 85)
+        drag(upper, -round(plot.travel() * 0.3))
+        self.assertEqual((upper.value(), lower.value()), (10, -66))
+        drag(lower, round(plot.travel() * 0.6))
         self.assertEqual((upper.value(), lower.value()), (10, -150))
         for arrow in (upper, lower):
             self.assertTrue(a.contains(arrow.x() + 8, arrow.y() + 14))
@@ -393,10 +393,11 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(plot.grab().toImage(), held)
         w.latest()
         self.assertGreater(plot.sample(pixel(1600, 0.16))[2], -25)
+        w.setBandingLink(False)
         before = w.engine.spectrogram.sequence
         w.band.setCurrentIndex(4)
         self.assertEqual(w.engine.spectrogram.sequence, before)
-        w.ppo.setCurrentIndex(1)
+        w.ppo.setCurrentIndex(2)
         self.assertEqual(w.engine.spectrogram.sequence, 0)
         self.assertIsNone(plot.sample(pixel(1600, 0.16)))
         w.ppo.setCurrentIndex(0)
