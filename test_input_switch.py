@@ -275,3 +275,75 @@ class InputSwitch(unittest.TestCase):
         send(d.streams[-1])
         w.poll()
         self.assertEqual(w.status.text(), "LIVE")
+
+
+class AsioInput(unittest.TestCase):
+    def test_physical_channel_44_through_mono_callback(self):
+        import reports
+        import sounddevice
+
+        driver = Driver()
+        driver.query_hostapis = lambda index=None: (
+            [{"name": "MME"}, {"name": "ASIO"}]
+            if index is None
+            else {"name": ("MME", "ASIO")[index]}
+        )
+        driver.query_devices = lambda: [
+            dict(
+                name="Fixture",
+                index=i,
+                hostapi=i,
+                max_input_channels=n,
+                default_samplerate=48000,
+            )
+            for i, n in enumerate((8, 128))
+        ]
+        driver.AsioSettings = sounddevice.AsioSettings
+        prefs = QSettings(
+            QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
+        )
+        prefs.clear()
+        self.addCleanup(prefs.clear)
+        prefs.setValue("device", '"MME / Fixture"')
+        w = field.Field(driver=driver, asio=True)
+        w.show()
+        self.addCleanup(w.close)
+        wait_input(w)
+        self.assertEqual(w.device.count(), 2)  # ASIO and demo
+        self.assertEqual(w.device.currentText(), "ASIO / Fixture")
+        self.assertEqual(w.ch.count(), 128)
+        w.ch.setCurrentIndex(43)
+        self.assertEqual(w.ch.currentText(), "Ch 44")
+        self.assertEqual(w.get("device", ""), "MME / Fixture")
+        self.assertFalse(driver.streams)
+        with tempfile.TemporaryDirectory() as folder:
+            w.sessionsFolder = lambda: Path(folder)
+            w.finishSession = lambda path: None
+            w.record.click()
+            wait_input(w)
+            path = w.log.path
+            args = driver.streams[0].args
+            self.assertEqual((args["device"], args["channels"]), (1, 1))
+            self.assertEqual(args["extra_settings"]._streaminfo.channelSelectors[0], 43)
+            data = tone()[:960, None].astype("float32")
+            for i in range(300):
+                args["callback"](
+                    data,
+                    960,
+                    SimpleNamespace(
+                        currentTime=1.02 + i / 50, inputBufferAdcTime=1 + i / 50
+                    ),
+                    False,
+                )
+                if i % 5 == 4:
+                    w.poll()
+            self.assertEqual(w.status.text(), "LIVE")
+            w.record.click()
+            meta, rows = reports.read(path)
+            self.assertEqual(
+                (meta["device"], meta["channel"]),
+                ("ASIO / Fixture / Ch 44 / 48000 Hz", 44),
+            )
+            self.assertAlmostEqual(rows[-1][1][0], -23.01, delta=0.12)
+            w.stop()
+            wait_input(w)

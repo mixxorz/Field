@@ -2,7 +2,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {throw 'Requires a disposable GitHub runner'}
 $path = "$env:LOCALAPPDATA\Programs\Field"
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field.lnk'
-if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
+$asioLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field (ASIO).lnk'
+if ((Test-Path $asioLink) -or (Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
 function Build-Msi($Ver,$File) {
@@ -40,9 +41,17 @@ Test-Launch
 Run-Installer /i $msi
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
+$asio = (New-Object -ComObject WScript.Shell).CreateShortcut($asioLink)
+if ($asio.TargetPath -ne "$path\Field.exe" -or $asio.Arguments -ne '--asio') {throw 'ASIO shortcut'}
+$dll = "$path\_internal\_sounddevice_data\portaudio-binaries\libportaudio64bit-asio.dll"
+if ((Get-FileHash $dll).Hash -ne (Get-FileHash 'build/libportaudio64bit-asio.dll').Hash) {throw 'ASIO DLL mismatch'}
+Move-Item Field-live.png standard-live.png
+$p = Start-Process $asio.TargetPath -ArgumentList "$($asio.Arguments) --smoke --require-driver --require-updater" -PassThru
+if (!$p.WaitForExit(90000) -or $p.ExitCode -or !(Test-Path Field-live.png)) {throw 'Installed ASIO host smoke failed'}
+Write-Host 'Verified installed Field (ASIO) shortcut target and ASIO host discovery'
 if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
-foreach ($file in 'LICENSE','NOTICE.md','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
+foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
     if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
 Run-Installer /x $msi
-if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
+if ((Test-Path $asioLink) -or (Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}

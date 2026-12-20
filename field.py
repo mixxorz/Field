@@ -259,16 +259,19 @@ def calibration(ref, level, over):
 
 
 class Field(QWidget):
-    def __init__(self, demo=False, *, driver=None):
+    def __init__(self, demo=False, *, driver=None, asio=False):
         super().__init__()
-        self.setWindowTitle("Field   /   Sound level & spectrum")
+        self.deviceKey = "asioDevice" if asio else "device"
+        self.setWindowTitle(
+            "Field (ASIO)" if asio else "Field   /   Sound level & spectrum"
+        )
         self.resize(
             QSize(1320, 900).boundedTo(self.screen().availableSize() - QSize(8, 40))
         )
         self.settings = QSettings(
             QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
         )
-        self.audio = AudioInput(driver)
+        self.audio = AudioInput(driver, asio=asio)
         self.index = None
         self.exitPending = self.recordPending = False
         self.keepDemo = self.driverReady = False
@@ -534,9 +537,9 @@ class Field(QWidget):
                 i, names[i] + " #" + str(self.device.itemData(i)[0])
             )
         self.device.addItem("Demo signal · synthetic", (None, 1, 48000))
-        idx = self.device.findText(self.get("device", ""))
+        idx = self.device.findText(self.get(self.deviceKey, ""))
         keep = self.keepDemo
-        if keep or (idx < 0 and self.get("device", "")):
+        if keep or (idx < 0 and self.get(self.deviceKey, "")):
             idx = self.device.count() - 1
         self.device.setCurrentIndex(max(0, idx))
         self.device.setToolTip(self.device.currentText())
@@ -554,7 +557,7 @@ class Field(QWidget):
         self.channelkey = "channels/" + key(self.device.currentText(), 0, self.rate)
         fallback = (
             self.get("channel", 0)
-            if self.device.currentText() == self.get("device", "")
+            if self.device.currentText() == self.get(self.deviceKey, "")
             else 0
         )
         self.ch.setCurrentIndex(
@@ -575,7 +578,7 @@ class Field(QWidget):
         if self.index != None:
             if not self.volatile:
                 self.put(self.channelkey, self.ch.currentIndex())
-            self.put("device", self.device.currentText())
+            self.put(self.deviceKey, self.device.currentText())
         self.syncInputControls()
         self.rateLabel.setText(f"{self.rate/1000:g} kHz")
         self.calInfo = self.get(self.profile, None) if not self.volatile else None
@@ -901,6 +904,8 @@ class Field(QWidget):
         if op == "scan":
             self.driverReady = True
             self.installDevices(data)
+            if self.audio.asio and not data and not self.timer.isActive():
+                self.status.setText("No ASIO inputs")
         elif op == "open":
             self.timer.start(10)
             if self.recordPending:
@@ -1411,7 +1416,16 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     smoke = "--smoke" in sys.argv
-    w = Field(smoke or "--demo" in sys.argv)
+    asio = sys.platform == "win32" and "--asio" in sys.argv
+    if sys.platform == "win32":
+        # sounddevice tests for presence of the variable, even when set to "0".
+        import os
+
+        if asio:
+            os.environ["SD_ENABLE_ASIO"] = "1"
+        else:
+            os.environ.pop("SD_ENABLE_ASIO", None)
+    w = Field(smoke or "--demo" in sys.argv, asio=asio)
     if "--spectrogram" in sys.argv:
         w.mode.setCurrentIndex(2)
     w.show()

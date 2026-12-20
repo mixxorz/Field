@@ -29,6 +29,7 @@ Field packaging and update changes dated 2026-12-17 use GPL-3.0-or-later. Each n
 * PySide6 Essentials, Shiboken6 and Qt (Qt Company, community LGPLv3/GPL options).
 * NumPy and SciPy (BSD-3-Clause, plus bundled library notices including BLAS).
 * python-sounddevice (MIT), PortAudio (MIT-style), cffi (MIT), pycparser (BSD).
+* Windows ASIO host (Steinberg ASIO SDK, GPLv3 and BSD helpers). See legal/Steinberg.txt and legal/README.md for notices and corresponding source.
 * CPython (PSF), PyInstaller build tool (GPL with bootloader exception).
 See installed distribution metadata and bundled license directories for exact terms.
 * PyNaCl (Apache-2.0), libsodium (ISC), certifi (MPL-2.0 certificate bundle).
