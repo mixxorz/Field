@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QCheckBox, QComboBox
 from PySide6.QtGui import QColor
 
 import field
@@ -97,8 +97,15 @@ class RtaTests(unittest.TestCase):
             return w, controls
 
         w, c = start()
-        hold = c["RTA peak hold"]
-        self.assertEqual(hold.currentText(), "Off")
+        hold = c["RTA peak hold duration"]
+        enabled = w.graphPanel.findChild(QCheckBox)
+        self.assertFalse(enabled.isChecked())
+        self.assertFalse(hold.isEnabled())
+        self.assertEqual(hold.currentText(), "1 s")
+        self.assertEqual(w.engine.hold_samples, 0)
+        enabled.click()
+        self.assertTrue(hold.isEnabled())
+        self.assertEqual(w.engine.hold_samples, 48000)
         self.assertEqual(w.avg.currentText(), "Fast")
         hold.setCurrentText("2 s")
         self.assertEqual(w.engine.hold_samples, 96000)
@@ -129,6 +136,21 @@ class RtaTests(unittest.TestCase):
         self.assertIsNone(w.engine.peaks)
         w.close()
         w, c = start()
-        self.assertEqual(c["RTA peak hold"].currentText(), "5 s")
+        self.assertEqual(c["RTA peak hold duration"].currentText(), "5 s")
         self.assertEqual(w.engine.hold_samples, 240000)
         self.assertIsNone(w.engine.peaks)
+        w.graphPanel.findChild(QCheckBox).click()
+        self.assertEqual(w.engine.hold_samples, 0)
+        w.close()
+        w, c = start()
+        self.assertEqual(c["RTA peak hold duration"].currentText(), "5 s")
+        self.assertEqual(w.engine.hold_samples, 0)
+        w.graphPanel.findChild(QCheckBox).click()
+        self.assertEqual(w.engine.hold_samples, 240000)
+        w.close()
+        prefs.remove("rtaPeakDuration")
+        prefs.setValue("rtaPeakHold", "0.5")
+        w, c = start()
+        self.assertTrue(w.graphPanel.findChild(QCheckBox).isChecked())
+        self.assertEqual(c["RTA peak hold duration"].currentText(), "0.5 s")
+        self.assertEqual(w.engine.hold_samples, 24000)

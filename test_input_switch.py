@@ -174,15 +174,16 @@ class InputSwitch(unittest.TestCase):
         check("dBFS", 0, -105)
 
     def test_peak_hold_clears_on_input_and_gap(self):
-        from PySide6.QtWidgets import QComboBox
+        from PySide6.QtWidgets import QCheckBox, QComboBox
 
         w = self.w
         w.settingsBtn.click()
         hold = next(
             x
             for x in w.graphPanel.findChildren(QComboBox)
-            if x.accessibleName() == "RTA peak hold"
+            if x.accessibleName() == "RTA peak hold duration"
         )
+        w.graphPanel.findChild(QCheckBox).click()
         hold.setCurrentText("3 s")
         for switch in (
             lambda: w.ch.setCurrentIndex(0),

@@ -119,7 +119,7 @@ def populate(bar, *widgets):
             bar.addWidget(w)
 
 
-PEAK_HOLDS = (0, 0.5, 1, 2, 3, 5, 10)
+PEAK_HOLDS = (0.5, 1, 2, 3, 5, 10)
 
 defaults = {
     "Axis": ["Log", "Third octave", "Linear"],
@@ -1322,17 +1322,33 @@ class Field(QWidget):
         syncRange()
         top.valueChanged.connect(editRange)
         bottom.valueChanged.connect(editRange)
-        hold = combo(
-            ["Off" if not s else f"{s} s" for s in PEAK_HOLDS],
-            PEAK_HOLDS.index(self.peakHold),
+        enabled = QCheckBox("RTA peak hold")
+        enabled.setStyleSheet(
+            "QCheckBox::indicator:unchecked {border: 1px solid #858890; border-radius: 3px;"
+            "background: #1c1e22; width: 12px; height: 12px}"
         )
-        hold.setAccessibleName("RTA peak hold")
+        enabled.setChecked(bool(self.peakHold))
+        seconds = self.peakHold or self.get("rtaPeakDuration", 1)
+        if seconds not in PEAK_HOLDS:
+            seconds = 1
+        hold = combo([f"{s} s" for s in PEAK_HOLDS], PEAK_HOLDS.index(seconds))
+        hold.setAccessibleName("RTA peak hold duration")
+        hold.setEnabled(enabled.isChecked())
         hold.setToolTip(
             "Hold each band’s peak before averaging, then fall at 20 dB/s. "
             "Changing the duration clears held peaks."
         )
-        hold.currentIndexChanged.connect(self.changePeakHold)
-        layout.addWidget(QLabel("RTA peak hold"), 4, 0)
+        enabled.setToolTip(hold.toolTip())
+
+        def changeHold():
+            hold.setEnabled(enabled.isChecked())
+            self.changePeakHold(
+                PEAK_HOLDS[hold.currentIndex()] if enabled.isChecked() else 0
+            )
+
+        enabled.toggled.connect(changeHold)
+        hold.currentIndexChanged.connect(changeHold)
+        layout.addWidget(enabled, 4, 0)
         layout.addWidget(hold, 4, 1)
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
@@ -1341,8 +1357,10 @@ class Field(QWidget):
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()
 
-    def changePeakHold(self, index):
-        self.peakHold = PEAK_HOLDS[index]
+    def changePeakHold(self, seconds):
+        if not seconds:
+            self.put("rtaPeakDuration", self.peakHold)
+        self.peakHold = seconds
         self.engine.set_peak_hold(self.peakHold)
         self.put("rtaPeakHold", self.peakHold)
         self.rta.update()
