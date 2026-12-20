@@ -17,3 +17,11 @@ Run-Installer /i "$pwd\current.msi"
 if (!(Test-Path $desktop)) {throw 'upgrade lost desktop link'}
 Run-Installer /x "$pwd\current.msi"
 if (Test-Path $desktop) {throw 'upgrade uninstall failed'}
+# A replacement file under the same name belongs to the user.
+Run-Installer /i "$pwd\prior.msi" -Interactive -OptIn
+Move-Item $desktop "$desktop.original"
+'Personal replacement' | Set-Content $desktop
+Run-Installer /i "$pwd\current.msi" -Passive
+Run-Installer /x "$pwd\current.msi"
+if ((Get-Content $desktop) -ne 'Personal replacement') {throw 'Deleted replacement'}
+Write-Host 'PASS: per-user replacement kept on passive upgrade and uninstall'

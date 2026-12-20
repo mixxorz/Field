@@ -63,11 +63,11 @@ public static class SetupButton {
     }
     throw "Missing interactive installer confirmation: $labels"
 }
-function Run-Installer($Action,$File,[switch]$Interactive,[switch]$OptIn) {
+function Run-Installer($Action,$File,[switch]$Interactive,[switch]$OptIn,[switch]$Passive) {
     Write-Host "Windows Installer $Action $File interactive=$Interactive"
     $log = "installer-$([IO.Path]::GetFileNameWithoutExtension($File))-$($Action.TrimStart('/')).log"
     $options = @($Action,"`"$File`"",'/norestart','/l*v',$log)
-    if (!$Interactive) {$options += '/qn'}
+    if ($Passive) {$options += '/passive'} elseif (!$Interactive) {$options += '/qn'}
     $process = Start-Process msiexec.exe -ArgumentList $options -PassThru
     try {
         if ($Interactive) {Confirm-Setup $process $OptIn}
@@ -120,6 +120,8 @@ if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION
 Run-Installer /x $msi
 if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
 if (Test-Path $desktop) {throw 'Desktop shortcut left after uninstall'}
-Run-Installer /i $msi
+Run-Installer /i "$pwd\prior.msi"
 if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Silent install shortcuts'}
+Run-Installer /i $msi -Passive
+if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Passive upgrade shortcuts'}
 Run-Installer /x $msi
