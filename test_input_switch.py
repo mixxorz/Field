@@ -210,7 +210,11 @@ class InputSwitch(unittest.TestCase):
         )
         self.assertEqual(w.status.text(), "Refreshing devices…")
         w.audio.since -= 3
-        QTest.qWait(60)
+        # Cocoa may defer timer delivery while the window is first shown.
+        for _ in range(100):
+            if w.status.text() == "Waiting for driver…":
+                break
+            QTest.qWait(10)
         self.assertEqual(w.status.text(), "Waiting for driver…")
         self.assertLessEqual(w.width(), 960)
         self.demo()
