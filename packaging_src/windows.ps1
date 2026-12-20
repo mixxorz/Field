@@ -4,18 +4,80 @@ $asioLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field (ASIO).l
 if (Test-Path $asioLink) {throw 'Existing ASIO shortcut'}
 $path = "$env:LOCALAPPDATA\Programs\Field"
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field.lnk'
-if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
+$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Field.lnk'
+if ((Test-Path $path) -or (Test-Path $link) -or (Test-Path $desktop)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
+$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vs) {throw 'Visual C++ tools missing'}
+cmd.exe /d /c "call `"$vs\Common7\Tools\VsDevCmd.bat`" -no_logo -arch=x64 && cl /nologo /LD /MT /O1 /EHsc packaging_src/desktop.cpp /Fo.build-tools\desktop.obj /link /OUT:.build-tools\desktop.dll shell32.lib ole32.lib advapi32.lib user32.lib uuid.lib"
+if ($LASTEXITCODE) {throw 'Desktop shortcut actions'}
 function Build-Msi($Ver,$File) {
     Write-Host "Building version $Ver"
     .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -d "Payload=$pwd\dist\Field" -o $File packaging_src/installer.wxs
     if ($LASTEXITCODE -or (Get-Item $File).Length -lt 10MB) {throw "WiX build failed or empty installer"}
 }
-function Run-Installer($Action,$File) {
-    Write-Host "Windows Installer $Action $File"
-    $process = Start-Process msiexec.exe -ArgumentList @($Action,"`"$File`"",'/qn','/norestart','/l*v','installer.log') -PassThru -Wait
-    if ($process.ExitCode) {Select-String 'Return value 3' -Path installer.log -Context 10; throw "MSI $($process.ExitCode)"}
+function Confirm-Setup($process,$optIn) {
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    if (!('SetupButton' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SetupButton {
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+'@
+    }
+    $deadline = (Get-Date).AddSeconds(120)
+    while (!$process.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $process.Refresh()
+        $hwnd = $process.MainWindowHandle
+        if ($hwnd -eq [IntPtr]::Zero) {continue}
+        try {
+            $window = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            $controls = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            $labels = @($controls | ForEach-Object {$_.Current.Name})
+            if ($prev -ne "$labels") {Write-Host "UI: $labels"; $prev = "$labels"}
+            if ($labels -contains 'Field is installed' -and $labels -like '*Start menu*') {
+                $finish = $controls | Where-Object {$_.Current.Name -eq 'Finish'} | Select-Object -First 1
+                if (!$finish) {continue}
+                $check = ($controls | Where-Object {$_.Current.Name -eq 'Create a desktop shortcut'} | Select-Object -First 1).Current.NativeWindowHandle
+                if (!$check) {continue}
+                # BM_GETCHECK, BM_CLICK. Inspect the actual checkbox before touching it.
+                if ([SetupButton]::SendMessage($check, 0x00F0, 0, 0) -ne [IntPtr]::Zero) {throw 'Desktop shortcut must default off'}
+                if ($optIn) {
+                    [void][SetupButton]::SendMessage($check, 0x00F5, 0, 0)
+                    if ([SetupButton]::SendMessage($check, 0x00F0, 0, 0).ToInt64() -ne 1) {throw 'Checkbox did not toggle'}
+                }
+                Write-Host "Verified completion screen (opt-in=$optIn): $labels"
+                # Windows Installer buttons do not always expose UIA InvokePattern.
+                $handle = $finish.Current.NativeWindowHandle
+                if ($handle -eq 0 -or ![SetupButton]::PostMessage($handle, 0x00F5, 0, 0)) {throw 'Cannot click Finish'}
+                return
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException], [System.ArgumentException] {
+            # The progress dialog can disappear while we inspect it.
+        }
+    }
+    throw "Missing interactive installer confirmation: $labels"
+}
+function Run-Installer($Action,$File,[switch]$Interactive,[switch]$OptIn,[switch]$Passive) {
+    Write-Host "Windows Installer $Action $File interactive=$Interactive"
+    $log = "installer-$([IO.Path]::GetFileNameWithoutExtension($File))-$($Action.TrimStart('/')).log"
+    $options = @($Action,"`"$File`"",'/norestart','/l*v',$log)
+    if ($Passive) {$options += '/passive'} elseif (!$Interactive) {$options += '/qn'}
+    $process = Start-Process msiexec.exe -ArgumentList $options -PassThru
+    try {
+        if ($Interactive) {Confirm-Setup $process $OptIn}
+        if (!$process.WaitForExit(120000) -or $process.ExitCode) {throw "MSI $($process.ExitCode)"}
+    } catch {
+        Select-String 'Return value 3|MainEngineThread is returning|FieldComplete|FatalError' -Path $log -Context 2
+        throw
+    }
 }
 function Test-Launch {
     $item = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
@@ -27,7 +89,7 @@ function Test-Launch {
     if (Test-Path Field-live.png) {Move-Item Field-live.png prior-live.png}
     $p = Start-Process $item.TargetPath -ArgumentList '--smoke --spectrogram --require-driver --require-updater' -PassThru
     if (!$p.WaitForExit(90000)) {
-        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $window = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
         $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}
         throw 'Installed app timeout'
@@ -35,11 +97,18 @@ function Test-Launch {
     if ($p.ExitCode -or !(Test-Path Field-live.png)) {throw 'Installed smoke failed'}
 }
 $msi="$pwd\out\Field-x64.msi"
-Build-Msi '0.1.0' "$pwd\prior.msi"
+# Exercise a major upgrade within the same MSI major/minor range.
+$previous = ([version]$env:VERSION)
+$priorVersion = if ($previous.Build -gt 0) { "$($previous.Major).$($previous.Minor).$($previous.Build - 1)" } else { '0.1.0' }
+Build-Msi $priorVersion "$pwd\prior.msi"
 Build-Msi $env:VERSION $msi
-Run-Installer /i "$pwd\prior.msi"
+Run-Installer /i "$pwd\prior.msi" -Interactive
+if (Test-Path $desktop) {throw 'Unchecked shortcut installed'}
 Test-Launch
-Run-Installer /i $msi
+Run-Installer /i $msi -Interactive -OptIn
+$desktopItem = (New-Object -ComObject WScript.Shell).CreateShortcut($desktop)
+if (!(Test-Path $desktop) -or $desktopItem.TargetPath -ne "$path\Field.exe") {throw 'Desktop shortcut missing or incorrect'}
+Write-Host "Verified desktop shortcut to $($desktopItem.TargetPath)"
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
 $asio = (New-Object -ComObject WScript.Shell).CreateShortcut($asioLink)
@@ -54,6 +123,16 @@ if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-F
 foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
     if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
+# Reject a downgrade and leave the working install untouched.
+$older = Start-Process msiexec.exe -ArgumentList "/i `"$pwd\prior.msi`" /qn /norestart /l*v installer-downgrade.log" -PassThru -Wait
+if ($older.ExitCode -ne 1603 -or !(Select-String -Quiet -SimpleMatch 'A newer Field version is already installed.' -Path installer-downgrade.log)) {throw 'Downgrade guard failed'}
+if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Downgrade changed the installed version'}
 Run-Installer /x $msi
 if (Test-Path $asioLink) {throw 'ASIO shortcut left after uninstall'}
 if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
+if (Test-Path $desktop) {throw 'Desktop shortcut left after uninstall'}
+Run-Installer /i "$pwd\prior.msi"
+if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Silent install shortcuts'}
+Run-Installer /i $msi -Passive
+if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Passive upgrade shortcuts'}
+Run-Installer /x $msi
