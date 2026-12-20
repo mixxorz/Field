@@ -1,9 +1,10 @@
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {throw 'Requires a disposable GitHub runner'}
+$asioLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field (ASIO).lnk'
+if (Test-Path $asioLink) {throw 'Existing ASIO shortcut'}
 $path = "$env:LOCALAPPDATA\Programs\Field"
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field.lnk'
-$asioLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field (ASIO).lnk'
-if ((Test-Path $asioLink) -or (Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
+if ((Test-Path $path) -or (Test-Path $link)) {throw 'Existing installation'}
 dotnet tool install wix --version 5.0.2 --tool-path .build-tools
 if ($LASTEXITCODE) {throw 'WiX install'}
 function Build-Msi($Ver,$File) {
@@ -54,4 +55,5 @@ foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.t
     if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
 Run-Installer /x $msi
-if ((Test-Path $asioLink) -or (Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
+if (Test-Path $asioLink) {throw 'ASIO shortcut left after uninstall'}
+if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
