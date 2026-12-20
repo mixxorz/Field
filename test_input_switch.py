@@ -278,6 +278,21 @@ class InputSwitch(unittest.TestCase):
 
 
 class AsioInput(unittest.TestCase):
+    def test_no_asio_host_and_worker_cleanup(self):
+        driver = Driver()
+        driver.query_hostapis = lambda: [{"name": "MME"}]
+        driver.hold("terminate")
+        audio = field.AudioInput(driver, asio=True)
+        audio.scan(False)
+        with self.assertRaisesRegex(RuntimeError, "ASIO unavailable"):
+            audio._future.result(timeout=3)
+        audio.dispose()
+        try:
+            self.assertTrue(driver.entered.wait(3))
+            self.assertNotIn(threading.get_ident(), driver.threads)
+        finally:
+            driver.release.set()
+
     def test_physical_channel_44_through_mono_callback(self):
         import reports
         import sounddevice

@@ -85,6 +85,10 @@ class AudioInput:
             self._request("close", self._close)
 
     def dispose(self):
+        # PortAudio initializes ASIO COM on this worker. Balance it here
+        # before sounddevice's main-thread atexit handler runs.
+        if self.asio and getattr(self._driver, "_initialized", 0):
+            self._worker.submit(self._driver._terminate)
         self._worker.shutdown(wait=False)
 
     def _devices(self, refresh):

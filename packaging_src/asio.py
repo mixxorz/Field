@@ -34,7 +34,8 @@ def prepare(root):
     data = (
         data[:begin]
         + """        // Field, December 2026: only advertise the current interface clock.
-        bool foundDefaultSampleRate = ASIOGetSampleRate(&deviceInfo->defaultSampleRate) == ASE_OK;
+        bool foundDefaultSampleRate = ASIOGetSampleRate(&deviceInfo->defaultSampleRate) == ASE_OK
+            && deviceInfo->defaultSampleRate > 0.;
         if (!foundDefaultSampleRate) deviceInfo->defaultSampleRate = 0.;
 """
         + data[end:]
