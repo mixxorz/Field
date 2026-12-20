@@ -57,6 +57,8 @@ See BUILD.md for hash-locked native builds and PROVENANCE.md for the compiled OS
 
 ## Spectrogram duration in 0.7
 
+In **Graph settings**, **Top** and **Bottom** follow the RTA axis. Calibrated inputs show dB SPL unless **Scale** is set to **Digital**. Uncalibrated inputs show dBFS. The two ranges save independently. Older settings keep their eight-interval span, with the input offset applied to the calibrated view until you edit its bounds. Grid lines adapt to the visible range and plot height. Line traces use a fixed 2-pixel stroke.
+
 Open **Graph settings** in Split or Spectrogram. Enter **History duration** in whole seconds. Changes are saved immediately. Try 12 s to compare three sweeps in the demo. The duration is saved locally, including existing valid 0.6 preferences. Cancel leaves it unchanged.
 
 The display spans 1 to 300 seconds, ending at the newest frame or the selected point in History. A shorter span zooms in without deleting earlier frames. A longer span reveals available frames and leaves the rest blank. During Pause the same endpoint stays fixed and the axis refers to the paused timeline. Resume releases the snapshot. Latest returns to the live end. A reset, discontinuity, points-per-octave or correction change starts fresh. The duration survives a restart, the frames do not.

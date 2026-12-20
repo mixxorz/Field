@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import math
 import numpy as np
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QPainter, QColor, QPen, QImage, QPolygonF
@@ -8,6 +9,37 @@ from engine import db
 orange = "#ff8a00"
 gray = "#99999f"
 from spectrogram import raster, HOP_SECONDS, HOP_MS, frame_count
+
+
+def rta_range(options, offset):
+    """The graph and its open settings panel always use the same coordinate system."""
+    if options["Scale"] == "Calibrated" and offset is not None and 30 <= offset <= 210:
+        if "SPL range" in options:
+            return "dB SPL", *options["SPL range"]
+        # Legacy SPL axes followed the input offset until explicitly customized.
+        high, low = options["SPL baseline"]
+        return "dB SPL", round(high + offset, 2), round(low + offset, 2)
+    return "dBFS", options["Top dBFS"], options["Bottom dBFS"]
+
+
+def level_ticks(high, low, height):
+    """Anchor interior lines to round levels and reserve both endpoint labels."""
+    span = high - low
+    target = span / max(1, min(12, height // 25))
+    decade = 10 ** math.floor(math.log10(target))
+    step = next(n * decade for n in (1, 2, 5, 10) if n * decade >= target)
+    yield high
+    interior = False
+    for i in range(math.floor(high / step), math.floor(low / step), -1):
+        value = round(i * step, 2)
+        if min(high - value, value - low) * height >= 20 * span:
+            interior = True
+            yield value
+    if not interior and height >= 50:
+        # A compact split plot can fit a single label between awkward endpoints.
+        unit = decade / 10
+        yield round(round((high + low) / (2 * unit)) * unit, 2)
+    yield low
 
 
 def plot_area(widget):
@@ -129,27 +161,17 @@ class Plot(QWidget):
             ticks = 1000 * 2 ** (np.arange(-16, 14) / 3)
         if w < 940:
             ticks = ticks[::2]
-        cal = e.offset if o["Scale"] == "Calibrated" and e.offset is not None else 0
-        units = (
-            "dB SPL" if o["Scale"] == "Calibrated" and e.offset is not None else "dBFS"
-        )
-        high = o["Top dBFS"] + cal
-        step = o["Grid dB"]
-        span = high - o["Bottom dBFS"] if units == "dBFS" else step * 8
+        units, high, low = rta_range(o, e.offset)
+        cal = e.offset if units == "dB SPL" else 0
+        span = high - low
 
         def y(v):
             return (high - v) * h / span
 
-        stride = 4 if h < 72 else 2 if h < 140 else 1
-        if units == "dBFS":
-            stride = max(1, int(np.ceil(17 * span / (step * h))))
-        for i, delta in enumerate(range(0, span, step)):
-            pos = delta * h / span
+        for level in level_ticks(high, low, h):
+            pos = y(level)
             line(0, pos, w, pos)
-            if i == 0 or (i % stride == 0 and h - pos >= 15):
-                label(-39, pos, f"{high-delta:.0f}")
-        line(0, h, w, h)
-        label(-39, h, f"{high-span:.0f}")
+            label(-39, pos, f"{level:.2f}".rstrip("0").rstrip("."))
         label(-39, h + (13 if compact else 15), "Hz", gray)
         for t in ticks:
             if t > top:
@@ -190,7 +212,7 @@ class Plot(QWidget):
                 if bars:
                     p.drawRects(bars)
             else:
-                trace(f, v, orange, o["Width"])
+                trace(f, v, orange)
         p.restore()
         grid = QRectF(0, 0, w, h)
         if a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None:

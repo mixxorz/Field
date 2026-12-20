@@ -13,7 +13,7 @@ from PySide6.QtCore import *
 from PySide6.QtGui import *
 from engine import Engine, Meter, db
 from reports import Report, Log, title, colors, stamp, finalize
-from plots import Plot, HistoryPlot, orange
+from plots import Plot, HistoryPlot, orange, rta_range
 from spectrogram import DEFAULT_LEVELS, MAX_HISTORY
 
 from audio_input import AudioInput
@@ -123,8 +123,6 @@ defaults = {
     "Axis": ["Log", "Third octave", "Linear"],
     "Style": ["Bars", "Line"],
     "Scale": ["Calibrated", "Digital"],
-    "Width": (2, 1, 6),
-    "Grid dB": (10, 3, 15),
     "Top dBFS": (0, -80, 30),
     "Bottom dBFS": (-80, -200, 29),
     "History s": (4, 1, MAX_HISTORY),
@@ -298,14 +296,28 @@ class Field(QWidget):
         self.opts = {k: v[0] for k, v in defaults.items()}
         old = self.get("plot", {})
         self.opts.update({k: v for k, v in old.items() if k in defaults})
-        for k in ("Top dBFS", "Grid dB"):
-            value = self.opts[k]
-            default, low, high = defaults[k]
-            if type(value) is not int or not low <= value <= high:
-                self.opts[k] = default
+        top = self.opts["Top dBFS"]
+        if type(top) is not int or not -80 <= top <= 30:
+            top = self.opts["Top dBFS"] = 0
+        grid = old.get("Grid dB", 10)
+        if type(grid) is not int or not 3 <= grid <= 15:
+            grid = 10
         bottom = old.get("Bottom dBFS")
-        if type(bottom) is not int or not -200 <= bottom < self.opts["Top dBFS"]:
-            self.opts["Bottom dBFS"] = self.opts["Top dBFS"] - 8 * self.opts["Grid dB"]
+        if type(bottom) is not int or not -200 <= bottom < top:
+            self.opts["Bottom dBFS"] = top - 8 * grid
+        # Before independent bounds, SPL used eight grid intervals from Top,
+        # even if a separate digital Bottom had already been saved.
+        self.opts["SPL baseline"] = [top, top - 8 * grid]
+        for key in ("SPL baseline", "SPL range"):
+            pair = old.get(key)
+            if (
+                isinstance(pair, list)
+                and len(pair) == 2
+                and all(type(x) in (float, int) and -200 <= x <= 240 for x in pair)
+                and round(pair[0] - pair[1], 2) >= 1
+                and (key == "SPL range" or pair[0] <= 30)
+            ):
+                self.opts[key] = [round(x, 2) for x in pair]
         duration = self.opts["History s"]
         if type(duration) is not int or not 1 <= duration <= MAX_HISTORY:
             self.opts["History s"] = defaults["History s"][0]
@@ -696,6 +708,8 @@ class Field(QWidget):
             else (self.tempOffset if self.volatile else self.get(self.calkey, None))
         )
         self.badge.setText(self.caltext())
+        if getattr(self, "graphPanel", None):
+            self.graphPanel.syncRange()
         self.newEngine()
         self.view()
         self.display()
@@ -1245,47 +1259,72 @@ class Field(QWidget):
         panel.setAttribute(Qt.WA_DeleteOnClose)
         panel.finished.connect(lambda _: setattr(self, "graphPanel", None))
         layout = QGridLayout(panel)
-        controls = {}
+        bounds = []
         for i, (key, choices) in enumerate(defaults.items()):
             title = "History duration" if key == "History s" else key
+            label = QLabel(title)
             value = self.opts[key]
-            if isinstance(choices, list):
+            if key in ("Top dBFS", "Bottom dBFS"):
+                ctrl = DecimalInput()
+                bounds.append((label, ctrl))
+            elif isinstance(choices, list):
                 ctrl = combo(choices, choices.index(value))
-                signal = ctrl.currentTextChanged
+                ctrl.currentTextChanged.connect(
+                    lambda v, k=key: self.graphChanged(k, v)
+                )
             else:
                 ctrl = IntegerInput()
                 ctrl.setRange(*choices[1:])
                 ctrl.setValue(value)
-                if key == "History s":
-                    ctrl.setSuffix(" s")
-                signal = ctrl.valueChanged
-            controls[key] = ctrl
+                ctrl.setSuffix(" s")
+                ctrl.valueChanged.connect(lambda v, k=key: self.graphChanged(k, v))
             ctrl.setAccessibleName(title)
-            signal.connect(lambda v, k=key: self.graphChanged(k, v))
-            row, col = divmod(i, 4)
-            layout.addWidget(QLabel(title), row * 2, col)
+            row, col = divmod(i, 3)
+            layout.addWidget(label, row * 2, col)
             layout.addWidget(ctrl, row * 2 + 1, col)
-        top, bottom = controls["Top dBFS"], controls["Bottom dBFS"]
-        bottom.setToolTip("Lower RTA limit only when displaying dBFS")
+        (_, top), (_, bottom) = bounds
 
-        def bounds():
-            top.setMinimum(max(-80, bottom.value() + 1))
+        def syncRange():
+            units, high, low = rta_range(self.opts, self.offset)
+            spl = units == "dB SPL"
+            for (label, ctrl), name in zip(bounds, ("Top", "Bottom")):
+                label.setText(f"{name} {units}")
+                ctrl.setAccessibleName(label.text())
+            with QSignalBlocker(top), QSignalBlocker(bottom):
+                for ctrl in (top, bottom):
+                    ctrl.setDecimals(2 if spl else 0)
+                top.setRange(max(-200 if spl else -80, low + 1), 240 if spl else 30)
+                bottom.setRange(-200, high - 1)
+                top.setValue(high)
+                bottom.setValue(low)
+
+        def editRange():
+            spl = rta_range(self.opts, self.offset)[0] == "dB SPL"
+            if spl:
+                self.graphChanged("SPL range", [top.value(), bottom.value()])
+            else:
+                for key, control in (("Top dBFS", top), ("Bottom dBFS", bottom)):
+                    self.graphChanged(key, int(control.value()))
+            top.setMinimum(max(-200 if spl else -80, bottom.value() + 1))
             bottom.setMaximum(top.value() - 1)
 
-        top.valueChanged.connect(bounds)
-        bottom.valueChanged.connect(bounds)
-        bounds()
+        panel.syncRange = syncRange
+        syncRange()
+        top.valueChanged.connect(editRange)
+        bottom.valueChanged.connect(editRange)
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
-        layout.addWidget(done, 4, 3)
+        layout.addWidget(done, 4, 2)
         panel.adjustSize()
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()
 
     def graphChanged(self, key, value):
-        if value == self.opts[key]:
+        if value == self.opts.get(key):
             return
         self.opts[key] = value
+        if key == "Scale" and getattr(self, "graphPanel", None):
+            self.graphPanel.syncRange()
         self.put("plot", self.opts)
         self.water.update()
         self.rta.update()

@@ -135,6 +135,44 @@ class InputSwitch(unittest.TestCase):
         self.assertEqual(w.status.text(), "DEMO")
         self.assertFalse(self.driver.timeout)
 
+    def test_open_range_panel_tracks_input_and_calibration(self):
+        from PySide6.QtWidgets import QDoubleSpinBox
+
+        w = self.w
+        w.settingsBtn.click()
+        top, bottom = w.graphPanel.findChildren(QDoubleSpinBox)
+
+        def check(unit, high, low):
+            self.assertTrue(w.graphPanel.isVisible())
+            self.assertEqual(
+                (top.accessibleName(), bottom.accessibleName()),
+                ("Top " + unit, "Bottom " + unit),
+            )
+            self.assertEqual((top.value(), bottom.value()), (high, low))
+            self.assertEqual(
+                field.rta_range(w.opts, w.engine.offset), (unit, high, low)
+            )
+
+        check("dBFS", 0, -80)
+        bottom.setValue(-105)
+        with patch.object(field, "form", return_value={"Method": "Manual offset"}):
+            w.cal.click()
+        check("dB SPL", 120, 40)
+        top.setValue(114)
+        bottom.setValue(25)
+        w.ch.setCurrentIndex(0)
+        check("dBFS", 0, -105)
+        w.ch.setCurrentIndex(1)
+        check("dB SPL", 114, 25)
+        self.assertEqual(w.offset, 120)
+        with patch.object(field, "form", return_value={"Method": "Clear calibration"}):
+            w.cal.click()
+        check("dBFS", 0, -105)
+        self.pick(1)
+        check("dB SPL", 114, 25)
+        self.pick(0)
+        check("dBFS", 0, -105)
+
     def test_repeated_close_and_late_callbacks(self):
         w, d = self.w, self.driver
         self.pick(1)

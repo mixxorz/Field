@@ -194,42 +194,60 @@ class CompactTests(unittest.TestCase):
         self.assertFalse(QImage(str(path.with_suffix(".png"))).isNull())
         self.assertTrue(path.with_suffix(".pdf").read_bytes().startswith(b"%PDF"))
 
-    def test_rta_bottom_is_digital_only(self):
-        from PySide6.QtWidgets import QSpinBox
+    def test_auto_grid(self):
+        from plots import level_ticks
 
+        for high, low in [(0, -1), (-5, -13), (117.02, 37.02), (30, -200)]:
+            for height in (60, 135, 260, 720):
+                ticks = list(level_ticks(high, low, height))
+                self.assertEqual((ticks[0], ticks[-1]), (high, low))
+                self.assertGreaterEqual(len(ticks), 3)
+                for a, b in zip(ticks, ticks[1:]):
+                    self.assertGreaterEqual((a - b) * height / (high - low), 19.99)
+            self.assertGreater(len(ticks), 3)
+        self.assertEqual(list(level_ticks(0, -80, 240)), list(range(0, -81, -10)))
+
+    def test_legacy_grid_and_independent_rta_ranges(self):
+        from plots import rta_range
+        from PySide6.QtWidgets import QLabel
+
+        self.settings.setValue("plot", '{"Top dBFS":-5,"Grid dB":6,"Width":5}')
         w = self.open()
         w.timer.stop()
-        for _ in range(10):
-            w.consume(w.origin + w.t / w.rate, w.synthetic())
-        old = w.rta.grab().toImage()
+        self.assertEqual(rta_range(w.opts, None), ("dBFS", -5, -53))
+        self.assertEqual(rta_range(w.opts, 117.02), ("dB SPL", 112.02, 64.02))
         w.settingsBtn.click()
-        controls = {
-            x.accessibleName(): x for x in w.graphPanel.findChildren((QSpinBox))
-        }
-        bottom = controls["Bottom dBFS"]
-        w.graphPanel.layout().activate()
-        done = w.graphPanel.layout().itemAtPosition(4, 3).widget()
+        panel = w.graphPanel
         self.assertFalse(
-            done.geometry().intersects(controls["History duration"].geometry())
+            {"Grid dB", "Width"} & {x.text() for x in panel.findChildren(QLabel)}
         )
-        self.assertEqual(bottom.value(), -80)
-        bottom.setValue(-106)
-        self.assertEqual(w.rta.grab().toImage(), old)
+        top, bottom = panel.findChildren(QDoubleSpinBox)
+        self.assertEqual((top.value(), bottom.value()), (115, 67))
+        before = w.rta.grab().toImage()
+        top.setValue(109.5)
+        bottom.setValue(108.5)
+        self.assertNotEqual(w.rta.grab().toImage(), before)
+        self.assertEqual(bottom.maximum(), 108.5)
         scale = next(
+            x for x in panel.findChildren(QComboBox) if x.accessibleName() == "Scale"
+        )
+        scale.setCurrentText("Digital")
+        self.assertEqual((top.value(), bottom.value()), (-5, -53))
+        top.setValue(30)
+        bottom.setValue(-200)
+        bottom.clear()
+        self.assertEqual(w.opts["Bottom dBFS"], -200)
+        w.close()
+        w = self.open()
+        self.assertEqual(rta_range(w.opts, w.offset), ("dBFS", 30, -200))
+        w.settingsBtn.click()
+        next(
             x
             for x in w.graphPanel.findChildren(QComboBox)
             if x.accessibleName() == "Scale"
-        )
-        scale.setCurrentText("Digital")
-        image = w.rta.grab().toImage()
-        bottom.setValue(-120)
-        self.assertNotEqual(w.rta.grab().toImage(), image)
-        self.assertEqual(bottom.maximum(), -1)
-        bottom.clear()
-        self.assertEqual(w.opts["Bottom dBFS"], -120)
-        w.close()
-        w = self.open()
-        self.assertEqual(w.opts["Bottom dBFS"], -120)
+        ).setCurrentText("Calibrated")
+        self.assertEqual(rta_range(w.opts, w.offset), ("dB SPL", 109.5, 108.5))
+        self.assertFalse({"Grid dB", "Width"} & w.get("plot", {}).keys())
 
     def test_graph_live_during_recording(self):
         from PySide6.QtWidgets import QSpinBox, QPushButton
