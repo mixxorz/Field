@@ -71,14 +71,13 @@ class Spectrogram:
         self.freq = np.fft.rfftfreq(FFT_SIZE, 1 / rate)[:-1]
         self.window = np.hanning(FFT_SIZE)
         self.normalization = 2 / (FFT_SIZE * np.sum(self.window**2))
-        self.pending = np.empty(0)
         self.configure(ppo)
 
     def configure(self, ppo):
         self.ppo = ppo
         self.starts, self.centers = group_bins(self.freq, ppo)
         self.frames = deque(maxlen=frame_count(MAX_HISTORY))
-        # Rebanding invalidates previous rows, not the audio waiting for the next hop.
+        self.pending = np.empty(0)
         self.sequence = 0
         self.correction = None
         self.gain = 1.0

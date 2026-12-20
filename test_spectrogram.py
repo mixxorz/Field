@@ -105,6 +105,24 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(len(spec.frames), len(data))
         self.assertTrue(w.hold.isChecked())
 
+    def test_fresh_and_existing_color_ranges(self):
+        for saved, expected in [
+            (None, (-66, -30)),
+            ('{"Floor":-90,"Ceiling":-20}', (-90, -20)),
+            ('{"Floor":-77,"Ceiling":-28}', (-77, -28)),
+            ('{"History s":12}', (-90, -20)),
+        ]:
+            self.settings.clear()
+            if saved is not None:
+                self.settings.setValue("plot", saved)
+            for _ in range(2):
+                w = self.openPlot()
+                self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), expected)
+                self.assertEqual(
+                    (w.engine.resolution, w.engine.spectrogram.ppo), (24, 48)
+                )
+                w.close()
+
     def test_saved_range_and_keyboard(self):
         self.settings.setValue(
             "plot", '{"Floor":-82,"Mid":-51,"Ceiling":-17,"History s":7}'
@@ -393,11 +411,10 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(plot.grab().toImage(), held)
         w.latest()
         self.assertGreater(plot.sample(pixel(1600, 0.16))[2], -25)
-        w.setBandingLink(False)
         before = w.engine.spectrogram.sequence
         w.band.setCurrentIndex(4)
         self.assertEqual(w.engine.spectrogram.sequence, before)
-        w.ppo.setCurrentIndex(2)
+        w.ppo.setCurrentIndex(1)
         self.assertEqual(w.engine.spectrogram.sequence, 0)
         self.assertIsNone(plot.sample(pixel(1600, 0.16)))
         w.ppo.setCurrentIndex(0)
