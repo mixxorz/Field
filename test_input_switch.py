@@ -574,6 +574,9 @@ class CombinedInputs(unittest.TestCase):
         self.driver = Driver()
         self.remote = AsioHost(target, timeout)
         w = field.Field(driver=self.driver, remote=self.remote)
+        # The hosted Windows desktop is only 1024 physical pixels wide.
+        # Prevent Windows shrinking the test window at fractional scaling.
+        w.setMinimumSize(960, 540)
         w.resize(960, 540)
         w.show()
         self.addCleanup(self.close, w)
