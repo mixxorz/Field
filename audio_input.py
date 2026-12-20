@@ -2,6 +2,7 @@
 """Serialized PortAudio access. Only the callback copies samples."""
 
 from concurrent.futures import ThreadPoolExecutor
+import math
 import queue
 import time
 
@@ -10,6 +11,29 @@ def channel(data, ch):
     if data.ndim != 2 or not 0 <= ch < data.shape[1]:
         raise ValueError("Invalid channel")
     return data[:, ch].copy()
+
+
+def asio_registration_hint():
+    """Explain an empty host without loading drivers or modifying registration."""
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    for view, message in (
+        (winreg.KEY_WOW64_64KEY, "64-bit ASIO registered but unavailable"),
+        (winreg.KEY_WOW64_32KEY, "Only 32-bit ASIO registered"),
+    ):
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ASIO", 0, winreg.KEY_READ | view
+            ) as key:
+                if winreg.QueryInfoKey(key)[0]:
+                    return message
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "Could not check ASIO registration"
+    return "No ASIO drivers registered"
 
 
 class InputPackets(queue.Queue):
@@ -49,6 +73,7 @@ class AudioInput:
 
     def __init__(self, driver=None, *, asio=False):
         self.asio = asio
+        self.unavailable = []
         self._driver = driver
         self._stream = None  # accessed on the worker only
         self._worker = ThreadPoolExecutor(
@@ -123,17 +148,30 @@ class AudioInput:
                 "ASIO unavailable. Use the Windows MSI's Field (ASIO) shortcut."
             )
         devices = []
+        unavailable = []
         for d in sd.query_devices():
-            channels = d["max_input_channels"]
-            if not channels:
+            host = sd.query_hostapis(d["hostapi"])["name"]
+            if (host == "ASIO") != self.asio:
                 continue
-            rate = int(d["default_samplerate"])
-            if rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
-                host = sd.query_hostapis(d["hostapi"])["name"]
-                if (host == "ASIO") != self.asio:
-                    continue
-                name = host + " / " + d["name"]
-                devices.append((name, (d["index"], channels, rate)))
+            name = host + " / " + d["name"]
+            channels = d["max_input_channels"]
+            rate = d["default_samplerate"]
+            if channels <= 0:
+                reason = "No input channels"
+            elif not math.isfinite(rate) or rate <= 0:
+                reason = "Clock unavailable"
+            elif rate not in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
+                reason = f"Unsupported rate ({rate:g} Hz)"
+            else:
+                devices.append((name, (d["index"], channels, int(rate))))
+                continue
+            if self.asio:
+                unavailable.append(f"{name} · {reason}")
+        if self.asio and not devices and not unavailable:
+            hint = asio_registration_hint()
+            if hint:
+                unavailable.append(hint)
+        self.unavailable = unavailable
         return devices
 
     def _open(self, packets, device, maximum, block):

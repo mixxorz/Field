@@ -275,6 +275,7 @@ class Field(QWidget):
         self.index = None
         self.exitPending = self.recordPending = False
         self.keepDemo = self.driverReady = False
+        self.noAsioInputs = False
         self.inputTimer = QTimer(self)
         self.inputTimer.setInterval(15)
         self.inputTimer.timeout.connect(self.checkInput)
@@ -541,6 +542,16 @@ class Field(QWidget):
         keep = self.keepDemo
         if keep or (idx < 0 and self.get(self.deviceKey, "")):
             idx = self.device.count() - 1
+        self.noAsioInputs = self.driverReady and self.audio.asio and not devices
+        if self.driverReady:
+            for reason in self.audio.unavailable:
+                self.device.addItem(reason)
+                item = self.device.model().item(self.device.count() - 1)
+                item.setEnabled(False)
+                item.setToolTip(reason)
+        if self.audio.asio:
+            width = self.device.view().sizeHintForColumn(0)
+            self.device.view().setMinimumWidth(min(580, max(0, width + 28)))
         self.device.setCurrentIndex(max(0, idx))
         self.device.setToolTip(self.device.currentText())
         self.device.blockSignals(False)
@@ -872,7 +883,7 @@ class Field(QWidget):
             "scan": "Refreshing devices…",
             "open": "Opening input…",
             "close": "Closing input…",
-        }.get(op, "STOPPED")
+        }.get(op, "No ASIO inputs" if self.noAsioInputs else "STOPPED")
         self.status.setText(status)
 
     def checkInput(self):
@@ -904,8 +915,6 @@ class Field(QWidget):
         if op == "scan":
             self.driverReady = True
             self.installDevices(data)
-            if self.audio.asio and not data and not self.timer.isActive():
-                self.status.setText("No ASIO inputs")
         elif op == "open":
             self.timer.start(10)
             if self.recordPending:
@@ -1457,6 +1466,13 @@ def main():
                     w.mode.setCurrentIndex(0)
                     app.processEvents()
                 assert w.grab().save("Field-live.png")
+                if asio and w.driverReady and w.noAsioInputs:
+                    w.run.click()
+                    assert w.status.text() == "No ASIO inputs"
+                    assert (
+                        w.device.count() > 1
+                        and not w.device.model().item(1).isEnabled()
+                    )
                 if sys.stdout:
                     print("PASS: entry point, demo, FFT, Qt render", flush=True)
                 w.close()

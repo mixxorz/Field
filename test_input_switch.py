@@ -282,6 +282,67 @@ class InputSwitch(unittest.TestCase):
 
 
 class AsioInput(unittest.TestCase):
+    def test_asio_discovery_clock_and_refresh(self):
+        driver = Driver()
+        driver.query_hostapis = lambda i=None: (
+            [{"name": "ASIO"}] if i is None else {"name": "ASIO"}
+        )
+        devices = []
+        driver.query_devices = lambda: devices
+        with patch(
+            "audio_input.asio_registration_hint",
+            return_value="Only 32-bit ASIO registered",
+        ):
+            w = field.Field(driver=driver, asio=True)
+            self.addCleanup(w.close)
+            w.resize(960, 540)
+            w.show()
+            wait_input(w)
+            self.assertEqual(w.status.text(), "No ASIO inputs")
+            self.assertEqual(w.device.itemText(1), "Only 32-bit ASIO registered")
+            self.assertFalse(w.device.model().item(1).isEnabled())
+            w.run.click()
+            self.assertEqual(w.status.text(), "DEMO")
+            w.run.click()
+            self.assertEqual(w.status.text(), "No ASIO inputs")
+            for i, rate in enumerate((0, -1, float("nan"), float("inf"), 22050)):
+                devices.append(
+                    dict(
+                        name=f"Bad {i}",
+                        index=i,
+                        hostapi=0,
+                        max_input_channels=44,
+                        default_samplerate=rate,
+                    )
+                )
+            w.refresh.click()
+            wait_input(w)
+            self.assertEqual(w.status.text(), "No ASIO inputs")
+            self.assertIn("Clock unavailable", w.device.itemText(1))
+            self.assertIn("22050 Hz", w.device.itemText(5))
+            devices.append(
+                dict(
+                    name="Fixture",
+                    index=9,
+                    hostapi=0,
+                    max_input_channels=44,
+                    default_samplerate=96000,
+                )
+            )
+            w.refresh.click()
+            wait_input(w)
+            self.assertEqual(w.status.text(), "STOPPED")
+            w.device.setCurrentIndex(0)
+            self.assertEqual(w.index, 9)
+            self.assertEqual(w.ch.count(), 44)
+            self.assertEqual(w.rate, 96000)
+            self.assertFalse(driver.streams)
+            devices[-1]["index"] = 10
+            w.refresh.click()
+            wait_input(w)
+            self.assertEqual(w.index, 10)
+            self.assertFalse(driver.streams)
+
     def test_no_asio_host_and_worker_cleanup(self):
         driver = Driver()
         driver.query_hostapis = lambda: [{"name": "MME"}]
