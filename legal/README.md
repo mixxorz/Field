@@ -14,7 +14,7 @@ PySide6 Essentials, Shiboken6 and Qt 6.12.1 are provided under their open-source
   SHA-256 `0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300`
 * https://doc.qt.io/qt-6/licenses-used-in-qt.html
 
-Python is distributed under the PSF license, PyInstaller under the GPL with its bootloader exception. Other notices accompany this directory under third-party, including NumPy, SciPy, their BLAS and compiler runtime notices, CFFI, pycparser, python-sounddevice and PyNaCl. PortAudio and libsodium notices are included here. Windows uses the standard PortAudio DLL without ASIO. Intel and ARM64 Mach-O slices of the locked scientific and CFFI wheels are combined with lipo without changing their source.
+Python is distributed under the PSF license, PyInstaller under the GPL with its bootloader exception. Other notices accompany this directory under third-party, including NumPy, SciPy, their BLAS and compiler runtime notices, CFFI, pycparser, python-sounddevice and PyNaCl. PortAudio and libsodium notices are included here. The standard Windows launch uses the original PortAudio DLL without ASIO. Intel and ARM64 Mach-O slices of the locked scientific and CFFI wheels are combined with lipo without changing their source.
 
 
 ## Using and replacing the runtime
@@ -66,3 +66,11 @@ defined above, not to Python itself or any programs running on the
 Python interpreter. The redistribution of the Python interpreter and
 libraries is governed by the Python Software License included with this
 file, or by other licenses as marked.
+
+### Optional Windows ASIO host
+The extra DLL is built from source using packaging_src/asio.py. Field selects the **GPL version 3** option for the Steinberg ASIO SDK interface files. The host helpers retain their embedded BSD notices. See Steinberg.txt, PortAudio.txt and LICENSE. The resulting ASIO-enabled combination is distributed under GPLv3. Field's own source and Open Sound Meter code retain their original terms. ASIO is a trademark of Steinberg Media Technologies GmbH. No ASIO driver is included.
+
+Field-source.zip contains upstream/windows-audio.zip with the unmodified Windows build inputs, original headers and licenses. Rebuild from the source root with Python 3.12, CMake and Visual Studio C++ x64 using `python packaging_src/asio.py`. The script applies the documented Windows type compatibility and clock-preserving changes in a build directory only. Original downloads and SHA-256 values:
+
+* https://codeload.github.com/PortAudio/portaudio/zip/628552cae0e9fefc3d035cc86ad93fa7574928cf — 86cff1747dcb37f62079d11550dbdffc9689f918258749719fd855a58d229f01
+* https://www.steinberg.net/asiosdk — ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6 (December 2026 download, Windows host subset only). https://www.steinberg.net/developers/asiosdk-open/
