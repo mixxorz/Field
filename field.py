@@ -126,6 +126,7 @@ defaults = {
     "Width": (2, 1, 6),
     "Grid dB": (10, 3, 15),
     "Top dBFS": (0, -80, 30),
+    "Bottom dBFS": (-80, -200, 29),
     "History s": (4, 1, MAX_HISTORY),
 }
 
@@ -297,6 +298,14 @@ class Field(QWidget):
         self.opts = {k: v[0] for k, v in defaults.items()}
         old = self.get("plot", {})
         self.opts.update({k: v for k, v in old.items() if k in defaults})
+        for k in ("Top dBFS", "Grid dB"):
+            value = self.opts[k]
+            default, low, high = defaults[k]
+            if type(value) is not int or not low <= value <= high:
+                self.opts[k] = default
+        bottom = old.get("Bottom dBFS")
+        if type(bottom) is not int or not -200 <= bottom < self.opts["Top dBFS"]:
+            self.opts["Bottom dBFS"] = self.opts["Top dBFS"] - 8 * self.opts["Grid dB"]
         duration = self.opts["History s"]
         if type(duration) is not int or not 1 <= duration <= MAX_HISTORY:
             self.opts["History s"] = defaults["History s"][0]
@@ -1232,6 +1241,7 @@ class Field(QWidget):
         panel.setAttribute(Qt.WA_DeleteOnClose)
         panel.finished.connect(lambda _: setattr(self, "graphPanel", None))
         layout = QGridLayout(panel)
+        controls = {}
         for i, (key, choices) in enumerate(defaults.items()):
             title = "History duration" if key == "History s" else key
             value = self.opts[key]
@@ -1245,11 +1255,22 @@ class Field(QWidget):
                 if key == "History s":
                     ctrl.setSuffix(" s")
                 signal = ctrl.valueChanged
+            controls[key] = ctrl
             ctrl.setAccessibleName(title)
             signal.connect(lambda v, k=key: self.graphChanged(k, v))
             row, col = divmod(i, 4)
             layout.addWidget(QLabel(title), row * 2, col)
             layout.addWidget(ctrl, row * 2 + 1, col)
+        top, bottom = controls["Top dBFS"], controls["Bottom dBFS"]
+        bottom.setToolTip("Lower RTA limit only when displaying dBFS")
+
+        def bounds():
+            top.setMinimum(max(-80, bottom.value() + 1))
+            bottom.setMaximum(top.value() - 1)
+
+        top.valueChanged.connect(bounds)
+        bottom.valueChanged.connect(bounds)
+        bounds()
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
         layout.addWidget(done, 3, 3)

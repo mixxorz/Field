@@ -194,6 +194,38 @@ class CompactTests(unittest.TestCase):
         self.assertFalse(QImage(str(path.with_suffix(".png"))).isNull())
         self.assertTrue(path.with_suffix(".pdf").read_bytes().startswith(b"%PDF"))
 
+    def test_rta_bottom_is_digital_only(self):
+        from PySide6.QtWidgets import QSpinBox
+
+        w = self.open()
+        w.timer.stop()
+        for _ in range(10):
+            w.consume(w.origin + w.t / w.rate, w.synthetic())
+        old = w.rta.grab().toImage()
+        w.settingsBtn.click()
+        controls = {
+            x.accessibleName(): x for x in w.graphPanel.findChildren((QSpinBox))
+        }
+        bottom = controls["Bottom dBFS"]
+        self.assertEqual(bottom.value(), -80)
+        bottom.setValue(-106)
+        self.assertEqual(w.rta.grab().toImage(), old)
+        scale = next(
+            x
+            for x in w.graphPanel.findChildren(QComboBox)
+            if x.accessibleName() == "Scale"
+        )
+        scale.setCurrentText("Digital")
+        image = w.rta.grab().toImage()
+        bottom.setValue(-120)
+        self.assertNotEqual(w.rta.grab().toImage(), image)
+        self.assertEqual(bottom.maximum(), -1)
+        bottom.clear()
+        self.assertEqual(w.opts["Bottom dBFS"], -120)
+        w.close()
+        w = self.open()
+        self.assertEqual(w.opts["Bottom dBFS"], -120)
+
     def test_graph_live_during_recording(self):
         from PySide6.QtWidgets import QSpinBox, QPushButton
 

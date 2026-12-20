@@ -13,7 +13,9 @@ from spectrogram import raster, HOP_SECONDS, HOP_MS, frame_count
 def plot_area(widget):
     # Leave half the 28 px arrow target above the grid and align both plots.
     bottom = 22 if widget.height() < 180 else 30
-    return QRectF(72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom))
+    return QRectF(
+        72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom)
+    )
 
 
 def plot_caption(p, area, text, *, right=False, status=""):
@@ -132,15 +134,22 @@ class Plot(QWidget):
             "dB SPL" if o["Scale"] == "Calibrated" and e.offset is not None else "dBFS"
         )
         high = o["Top dBFS"] + cal
-        span = o["Grid dB"] * 8
+        step = o["Grid dB"]
+        span = high - o["Bottom dBFS"] if units == "dBFS" else step * 8
 
         def y(v):
             return (high - v) * h / span
 
-        for i in range(9):
-            line(0, i * h / 8, w, i * h / 8)
-            if not i % (4 if h < 72 else 2 if h < 140 else 1):
-                label(-39, i * h / 8, f"{high-span*i/8:.0f}")
+        stride = 4 if h < 72 else 2 if h < 140 else 1
+        if units == "dBFS":
+            stride = max(1, int(np.ceil(17 * span / (step * h))))
+        for i, delta in enumerate(range(0, span, step)):
+            pos = delta * h / span
+            line(0, pos, w, pos)
+            if i == 0 or (i % stride == 0 and h - pos >= 15):
+                label(-39, pos, f"{high-delta:.0f}")
+        line(0, h, w, h)
+        label(-39, h, f"{high-span:.0f}")
         label(-39, h + (13 if compact else 15), "Hz", gray)
         for t in ticks:
             if t > top:
@@ -189,7 +198,9 @@ class Plot(QWidget):
             i = np.argmin(abs(x - u))
             line(u, 0, u, h, "#dedbd6")
             plot_caption(
-                p, grid, f"{f[i]:,.1f} Hz   ·   {db(e.avg[i])+cal:.1f} {units}",
+                p,
+                grid,
+                f"{f[i]:,.1f} Hz   ·   {db(e.avg[i])+cal:.1f} {units}",
                 right=True,
             )
         plot_caption(p, grid, units)
@@ -628,7 +639,9 @@ class HistoryPlot(QWidget):
                 line(x, area.top(), x, area.bottom(), "#deffffff")
                 line(area.left(), y, area.right(), y, "#deffffff")
                 plot_caption(
-                    p, area, f"{freq:,.1f} Hz   ·   −{age:.2f} s   ·   {dbfs:.1f} dBFS",
+                    p,
+                    area,
+                    f"{freq:,.1f} Hz   ·   −{age:.2f} s   ·   {dbfs:.1f} dBFS",
                     right=True,
                 )
         plot_caption(
