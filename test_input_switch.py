@@ -281,6 +281,64 @@ class InputSwitch(unittest.TestCase):
             w.cal.click()
             self.assertAlmostEqual(w.offset, 117.02, delta=0.1)
 
+    def test_history_edit_with_and_without_calibration(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QSpinBox, QApplication
+
+        w = self.w
+        w.run.click()
+        wait_input(w)
+        cb = self.driver.streams[-1].args["callback"]
+        samples = np.column_stack((np.zeros(960), tone()[:960]))
+        w.settingsBtn.click()
+        spin = next(
+            x
+            for x in w.graphPanel.findChildren(QSpinBox)
+            if x.accessibleName() == "History duration"
+        )
+        original = w.engine, w.pending, w.engine.spectrogram
+        warnings = []
+        w.warn = lambda msg: warnings.append(str(msg))
+
+        def change(seconds):
+            for i in range(10):
+                current = 10 + w.expected * 0.02 + i * 0.02
+                # Fresh packets on either side of an equal or slightly regressing stamp.
+                adc = current - 0.02 - (0.021 if i == 3 else 0.02 if i == 7 else 0)
+                cb(
+                    samples,
+                    960,
+                    SimpleNamespace(currentTime=current, inputBufferAdcTime=adc),
+                    False,
+                )
+            spin.setValue(seconds)
+            w.poll()
+
+        change(20)
+
+        def inDialog():
+            dialog = QApplication.activeModalWidget()
+            change(35)
+            dialog.reject()
+
+        QTimer.singleShot(20, inDialog)
+        w.cal.click()
+        self.assertEqual(warnings, [])
+        self.assertEqual(w.opts["History s"], 35)
+        self.assertEqual(original, (w.engine, w.pending, w.engine.spectrogram))
+        self.assertEqual(w.engine.ticks, 4)
+        self.assertEqual(len(w.engine.calhistory), 4)
+        self.assertEqual(w.status.text(), "LIVE")
+        self.assertEqual(len(self.driver.streams), 1)
+        self.assertNotIn("abort", self.driver.calls)
+        with tempfile.TemporaryDirectory() as tmp:
+            w.begin(Path(tmp) / "history.field", "", "", "", 0)
+            log = w.log
+            change(60)
+            self.assertIs(w.log, log)
+            self.assertEqual(w.engine.ticks, 6)
+            w.endlog()
+
     def test_record_after_open(self):
         w, d = self.w, self.driver
         with tempfile.TemporaryDirectory() as tmp, patch.object(
@@ -568,6 +626,7 @@ class CombinedInputs(unittest.TestCase):
             )
             self.assertEqual(w.width(), 960)
             import os
+
             if os.environ.get("FIELD_PICKER_EVIDENCE"):
                 w.ch.grab().save(f"Field-Ch{ch}.png")
         self.assertFalse(self.driver.streams)
