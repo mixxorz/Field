@@ -5,6 +5,31 @@
     <!-- Start menu uses the target executable's embedded multi-size icon. -->
     <MajorUpgrade DowngradeErrorMessage="A newer Field version is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <UI>
+      <TextStyle Id="Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="Heading" FaceName="Segoe UI" Size="12" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="Normal" />
+      <Dialog Id="FieldProgress" Width="300" Height="94" Title="Field Setup" Modeless="yes">
+        <Control Id="Title" Type="Text" X="15" Y="12" Width="270" Height="18" Text="{\Heading}Setting up Field" />
+        <Control Id="Progress" Type="ProgressBar" X="15" Y="38" Width="270" Height="10">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="222" Y="62" Width="63" Height="19" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="FieldComplete" Width="300" Height="112" Title="Field Setup">
+        <Control Id="Title" Type="Text" X="15" Y="12" Width="270" Height="18" Text="{\Heading}Field is installed" />
+        <Control Id="Hint" Type="Text" X="15" Y="38" Width="270" Height="30" Text="Open the Start menu and search for Field to launch it." />
+        <Control Id="Finish" Type="PushButton" X="222" Y="78" Width="63" Height="19" Default="yes" Cancel="yes" Text="Finish">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="FieldProgress" Before="ExecuteAction" Condition="NOT Installed" />
+        <Show Dialog="FieldComplete" OnExit="success" Condition="NOT Installed AND NOT (REMOVE ~= &quot;ALL&quot;)" />
+      </InstallUISequence>
+    </UI>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs"><Directory Id="INSTALLDIR" Name="Field" ComponentGuidGenerationSeed="02B04F8E-75F1-42C9-85A2-CF41EBCA79EF" /></Directory>
     </StandardDirectory>
