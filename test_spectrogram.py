@@ -17,13 +17,13 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(starts.tolist(), [1, 2, 4, 8])
         self.assertTrue(np.allclose(centers, [17.578125, 35.15625, 70.3125, 140.625]))
         self.assertEqual(
-            color_map([-110, -90, -55, -20, 0], DEFAULT_LEVELS).tolist(),
+            color_map([-110, -66, -48, -30, 0], DEFAULT_LEVELS).tolist(),
             [
-                [10, 11, 17],
-                [10, 11, 17],
-                [36, 158, 171],
-                [255, 251, 221],
-                [255, 251, 221],
+                [0, 0, 0],
+                [0, 0, 0],
+                [0, 179, 30],
+                [255, 0, 0],
+                [255, 0, 0],
             ],
         )
         for invalid in [(-20, -90), (-50, -50)]:
@@ -50,7 +50,7 @@ class SpectrogramTests(unittest.TestCase):
         plot = w.water
         arrows = plot.bounds
         spec = w.engine.spectrogram
-        data = np.repeat(np.array([-115.0, -90.0, -55.0, -20.0, -3.0]), 11)
+        data = np.repeat(np.array([-115.0, -66.0, -48.0, -30.0, -3.0]), 22)
         for value in data:
             spec.frames.append(np.full(len(spec.centers), value, dtype=np.float32))
         spec.sequence = len(data)
@@ -67,11 +67,11 @@ class SpectrogramTests(unittest.TestCase):
 
         ages = [3.82, 3.04, 2.16, 1.28, 0.34]
         expected = [
-            (10, 11, 17),
-            (10, 11, 17),
-            (36, 158, 171),
-            (255, 251, 221),
-            (255, 251, 221),
+            (0, 0, 0),
+            (0, 0, 0),
+            (0, 179, 30),
+            (255, 0, 0),
+            (255, 0, 0),
         ]
         for age, color in zip(ages, expected):
             self.assertEqual(sample(age), color)
@@ -88,12 +88,12 @@ class SpectrogramTests(unittest.TestCase):
             return arrow, arrow.mapFromGlobal(globalTarget)
 
         target = move("Floor", -70)
-        self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-70, -20))
-        self.assertEqual(sample(2.16), tuple(color_map([-55], (-70, -20))[0]))
+        self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-70, -30))
+        self.assertEqual(sample(2.16), tuple(color_map([-48], (-70, -30))[0]))
         QTest.mouseRelease(target[0], Qt.LeftButton, pos=target[1])
         target = move("Ceiling", -40)
         self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-70, -40))
-        self.assertEqual(sample(2.16), expected[2])
+        self.assertEqual(sample(2.16), tuple(color_map([-48], (-70, -40))[0]))
         QTest.mouseRelease(target[0], Qt.LeftButton, pos=target[1])
         target = move("Floor", -28)
         self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), (-41, -40))
@@ -104,6 +104,24 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual(spec.sequence, len(data))
         self.assertEqual(len(spec.frames), len(data))
         self.assertTrue(w.hold.isChecked())
+
+    def test_fresh_and_existing_color_ranges(self):
+        for saved, expected in [
+            (None, (-66, -30)),
+            ('{"Floor":-90,"Ceiling":-20}', (-90, -20)),
+            ('{"Floor":-77,"Ceiling":-28}', (-77, -28)),
+            ('{"History s":12}', (-90, -20)),
+        ]:
+            self.settings.clear()
+            if saved is not None:
+                self.settings.setValue("plot", saved)
+            for _ in range(2):
+                w = self.openPlot()
+                self.assertEqual((w.opts["Floor"], w.opts["Ceiling"]), expected)
+                self.assertEqual(
+                    (w.engine.resolution, w.engine.spectrogram.ppo), (24, 48)
+                )
+                w.close()
 
     def test_saved_range_and_keyboard(self):
         self.settings.setValue(
@@ -193,9 +211,9 @@ class SpectrogramTests(unittest.TestCase):
             QTest.mouseRelease(window, Qt.LeftButton, pos=end)
             self.assertFalse(arrow.dragging)
 
-        drag(upper, -42)
-        self.assertEqual((upper.value(), lower.value()), (10, -90))
-        drag(lower, 85)
+        drag(upper, -round(plot.travel() * 0.3))
+        self.assertEqual((upper.value(), lower.value()), (10, -66))
+        drag(lower, round(plot.travel() * 0.6))
         self.assertEqual((upper.value(), lower.value()), (10, -150))
         for arrow in (upper, lower):
             self.assertTrue(a.contains(arrow.x() + 8, arrow.y() + 14))
@@ -239,12 +257,12 @@ class SpectrogramTests(unittest.TestCase):
             w.engine.feed(w.synthetic())
         w.display()
         meters = [m.value for m in w.engine.meters]
-        self.assertEqual(len(plot.visible()[3]), 51)
+        self.assertEqual(len(plot.visible()[3]), 101)
         w.seek.setValue(10)
         w.hold.click()
         endpoint = plot.visible()[4]
         self.duration(w, 1)
-        self.assertEqual(len(plot.visible()[3]), 13)
+        self.assertEqual(len(plot.visible()[3]), 26)
         self.assertEqual(plot.visible()[4], endpoint)
         w.mode.setCurrentIndex(0)
         self.duration(w, 12)
@@ -253,17 +271,17 @@ class SpectrogramTests(unittest.TestCase):
         self.assertEqual([m.value for m in w.engine.meters], meters)
         self.assertEqual(w.engine.ticks, 100)
         before = plot.grab().toImage()
-        spec.frames.extend([np.full(len(spec.centers), -140)] * 4000)
-        spec.sequence += 4000
+        spec.frames.extend([np.full(len(spec.centers), -140)] * 8000)
+        spec.sequence += 8000
         w.display()
         self.duration(w, 300, partial=True)
         self.assertEqual(w.opts["History s"], 12)
         self.assertEqual(plot.grab().toImage(), before)
         self.duration(w, 300)
         self.assertEqual(len(plot.visible()[3]), endpoint)
-        self.assertEqual(len(spec.frames), 3751)
+        self.assertEqual(len(spec.frames), 7501)
         w.latest()
-        self.assertEqual(len(plot.visible()[3]), 3751)
+        self.assertEqual(len(plot.visible()[3]), 7501)
         self.assertEqual(plot.visible()[4], spec.sequence)
         w.close()
         reopened = self.openPlot()
@@ -292,11 +310,11 @@ class SpectrogramTests(unittest.TestCase):
         plot = w.water
         spec = w.engine.spectrogram
         # 8 s of frames with a single bright event exactly 6.4 s before now.
-        for j in range(101):
+        for j in range(201):
             spec.frames.append(
-                np.full(len(spec.centers), -10 if j == 20 else -130, dtype=np.float32)
+                np.full(len(spec.centers), -10 if j == 40 else -130, dtype=np.float32)
             )
-        spec.sequence = 101
+        spec.sequence = 201
         w.display()
         for mode in (0, 2):
             w.mode.setCurrentIndex(mode)
@@ -320,9 +338,9 @@ class SpectrogramTests(unittest.TestCase):
                 self.assertIsNone(plot.sample(point(10)))
                 self.assertLess(img.pixelColor(point(10).toPoint()).red(), 70)
             self.duration(w, 3)
-            self.assertEqual(len(plot.visible()[3]), 38)
+            self.assertEqual(len(plot.visible()[3]), 76)
             self.assertAlmostEqual(plot.sample(point(0))[1], 0)
-            self.assertEqual(spec.sequence, 101)
+            self.assertEqual(spec.sequence, 201)
 
     def test_sample_clock(self):
         for rate in (44100, 48000, 96000):
@@ -330,11 +348,25 @@ class SpectrogramTests(unittest.TestCase):
             x = 0.1 * np.sin(2 * np.pi * 1000 * np.arange(rate * 2) / rate)
             for block in np.array_split(x, 20):
                 s.feed(block)
-            self.assertEqual(s.sequence, 1 + (len(x) - 16384) // round(0.08 * rate))
+            self.assertEqual(s.sequence, 1 + (len(x) - 16384) // round(0.04 * rate))
             self.assertAlmostEqual(s.centers[s.frames[-1].argmax()], 1000, delta=12)
-            self.assertAlmostEqual(
-                10 * np.log10(np.sum(10 ** (s.frames[-1] / 10))), -23.0103, places=3
-            )
+            # Reference computed directly from the last complete Hann window.
+            start = (s.sequence - 1) * s.hop
+            fft = np.fft.rfft(x[start : start + 16384] * s.window)[:-1]
+            power = abs(fft / s.window.sum()) ** 2
+            for k in (0, s.frames[-1].argmax(), len(s.centers) - 1):
+                distance = np.log2(s.freq[1:] / float(s.centers[k])) * 192 / 2.25
+                exponent = -0.5 * distance**2
+                expected = np.average(
+                    power[1:], weights=np.exp(exponent - exponent.max())
+                )
+                self.assertAlmostEqual(
+                    s.frames[-1][k], 10 * np.log10(max(1e-16, expected)), places=3
+                )
+            other = Spectrogram(rate)
+            for chunk in np.split(x, [1, 512, 8191, 16384, 20001, 37000]):
+                other.feed(chunk)
+            np.testing.assert_array_equal(other.view(4), s.view(4))
             a = s.frames[-1].max()
             s.feed(x, np.array([[10, 20000], [6, 6]]))
             self.assertAlmostEqual(s.frames[-1].max() - a, 6, places=3)
@@ -358,7 +390,7 @@ class SpectrogramTests(unittest.TestCase):
             )
 
         def blocks(freq, n):
-            x = 0.16 * np.sin(2 * np.pi * freq * np.arange(4800) / 48000)
+            x = 0.44 * np.sin(2 * np.pi * freq * np.arange(4800) / 48000)
             for i in range(n):
                 w.engine.feed(x)
             w.display()
@@ -384,15 +416,15 @@ class SpectrogramTests(unittest.TestCase):
         second = plot.grab().toImage()
         self.assertGreater(red(second, 6400, 0.16), red(second, 3200, 0.16) + 100)
         self.assertGreater(red(second, 3200, 0.96), red(second, 6400, 0.96) + 100)
-        w.seek.setValue(10)
-        self.assertGreater(plot.sample(pixel(3200, 0.16))[2], -25)
+        w.seek.setValue(20)
+        self.assertGreater(plot.sample(pixel(3200, 0.16))[2], -35)
         self.assertAlmostEqual(plot.sample(pixel(3200, 0.16))[1], 0.96)
         w.hold.click()
         held = plot.grab().toImage()
         blocks(1600, 10)
         self.assertEqual(plot.grab().toImage(), held)
         w.latest()
-        self.assertGreater(plot.sample(pixel(1600, 0.16))[2], -25)
+        self.assertGreater(plot.sample(pixel(1600, 0.16))[2], -35)
         before = w.engine.spectrogram.sequence
         w.band.setCurrentIndex(4)
         self.assertEqual(w.engine.spectrogram.sequence, before)
@@ -402,6 +434,27 @@ class SpectrogramTests(unittest.TestCase):
         w.ppo.setCurrentIndex(0)
         w.band.setCurrentIndex(2)
 
+    def test_all_resolutions_and_reopen(self):
+        w = self.openPlot()
+        engine = w.engine
+        for i, ppo in enumerate((48, 24, 12, 6, 3, 1)):
+            w.ppo.setCurrentIndex(i)
+            s = engine.spectrogram
+            self.assertEqual((s.ppo, s.sequence, engine.resolution), (ppo, 0, 24))
+            self.assertIs(w.engine, engine)
+            np.testing.assert_allclose(s.weights.sum(axis=1), 1)
+            self.assertTrue(np.all(s.weights.data >= 0))
+            for _ in range(5):
+                engine.feed(w.synthetic())
+            self.assertTrue(np.isfinite(s.view(4)).all())
+            self.assertEqual(engine.ticks, (i + 1) * 5)
+        w.hold.click()
+        w.ppo.setCurrentIndex(2)
+        self.assertFalse(w.hold.isChecked())
+        w.close()
+        v = self.openPlot()
+        self.assertEqual((v.engine.spectrogram.ppo, v.engine.resolution), (12, 24))
+
     def test_reference_sweep(self):
         w = Field(True)
         w.timer.stop()
@@ -410,9 +463,9 @@ class SpectrogramTests(unittest.TestCase):
             w.engine.feed(w.synthetic())
         s = w.engine.spectrogram
         rows = s.view(4)
-        self.assertEqual(len(rows), 51)
-        for idx in (3, 12, 26, 39, 46):
-            t = 8192 / 48000 + idx * 0.08
+        self.assertEqual(len(rows), 101)
+        for idx in (6, 24, 52, 78, 92):
+            t = (8192 + (s.sequence - len(rows) + idx) * s.hop) / s.rate
             expected = 250 * 32 ** (t / 4)
             mask = (s.centers > 200) & (abs(s.centers - 1000) > 30)
             peak = s.centers[mask][rows[idx, mask].argmax()]

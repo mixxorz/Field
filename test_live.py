@@ -139,7 +139,7 @@ class LiveTests(unittest.TestCase):
             e = Engine(rate, None, [["A", "Fast", 1]])
             self.assertEqual(e.size, 16384)
             self.assertEqual(e.packet, rate // 50)
-            self.assertEqual(e.spectrogram.hop, round(rate * 0.08))
+            self.assertEqual(e.spectrogram.hop, round(rate * 0.04))
             for i in range(6):
                 e.feed(tone(rate))
             self.assertEqual(e.ticks, 6)
