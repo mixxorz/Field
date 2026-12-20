@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import math
 import numpy as np
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QPainter, QColor, QPen, QImage, QPolygonF
@@ -10,10 +11,43 @@ gray = "#99999f"
 from spectrogram import raster, HOP_SECONDS, HOP_MS, frame_count
 
 
+def rta_range(options, offset):
+    """The graph and its open settings panel always use the same coordinate system."""
+    if options["Scale"] == "Calibrated" and offset is not None and 30 <= offset <= 210:
+        if "SPL range" in options:
+            return "dB SPL", *options["SPL range"]
+        # Legacy SPL axes followed the input offset until explicitly customized.
+        high, low = options["SPL baseline"]
+        return "dB SPL", round(high + offset, 2), round(low + offset, 2)
+    return "dBFS", options["Top dBFS"], options["Bottom dBFS"]
+
+
+def level_ticks(high, low, height):
+    """Anchor interior lines to round levels and reserve both endpoint labels."""
+    span = high - low
+    target = span / max(1, min(12, height // 25))
+    decade = 10 ** math.floor(math.log10(target))
+    step = next(n * decade for n in (1, 2, 5, 10) if n * decade >= target)
+    yield high
+    interior = False
+    for i in range(math.floor(high / step), math.floor(low / step), -1):
+        value = round(i * step, 2)
+        if min(high - value, value - low) * height >= 20 * span:
+            interior = True
+            yield value
+    if not interior and height >= 50:
+        # A compact split plot can fit a single label between awkward endpoints.
+        unit = decade / 10
+        yield round(round((high + low) / (2 * unit)) * unit, 2)
+    yield low
+
+
 def plot_area(widget):
     # Leave half the 28 px arrow target above the grid and align both plots.
     bottom = 22 if widget.height() < 180 else 30
-    return QRectF(72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom))
+    return QRectF(
+        72, 14, max(1, widget.width() - 105), max(1, widget.height() - 14 - bottom)
+    )
 
 
 def plot_caption(p, area, text, *, right=False, status=""):
@@ -127,20 +161,17 @@ class Plot(QWidget):
             ticks = 1000 * 2 ** (np.arange(-16, 14) / 3)
         if w < 940:
             ticks = ticks[::2]
-        cal = e.offset if o["Scale"] == "Calibrated" and e.offset is not None else 0
-        units = (
-            "dB SPL" if o["Scale"] == "Calibrated" and e.offset is not None else "dBFS"
-        )
-        high = o["Top dBFS"] + cal
-        span = o["Grid dB"] * 8
+        units, high, low = rta_range(o, e.offset)
+        cal = e.offset if units == "dB SPL" else 0
+        span = high - low
 
         def y(v):
             return (high - v) * h / span
 
-        for i in range(9):
-            line(0, i * h / 8, w, i * h / 8)
-            if not i % (4 if h < 72 else 2 if h < 140 else 1):
-                label(-39, i * h / 8, f"{high-span*i/8:.0f}")
+        for level in level_ticks(high, low, h):
+            pos = y(level)
+            line(0, pos, w, pos)
+            label(-39, pos, f"{level:.2f}".rstrip("0").rstrip("."))
         label(-39, h + (13 if compact else 15), "Hz", gray)
         for t in ticks:
             if t > top:
@@ -181,7 +212,7 @@ class Plot(QWidget):
                 if bars:
                     p.drawRects(bars)
             else:
-                trace(f, v, orange, o["Width"])
+                trace(f, v, orange)
         p.restore()
         grid = QRectF(0, 0, w, h)
         if a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None:
@@ -189,7 +220,9 @@ class Plot(QWidget):
             i = np.argmin(abs(x - u))
             line(u, 0, u, h, "#dedbd6")
             plot_caption(
-                p, grid, f"{f[i]:,.1f} Hz   ·   {db(e.avg[i])+cal:.1f} {units}",
+                p,
+                grid,
+                f"{f[i]:,.1f} Hz   ·   {db(e.avg[i])+cal:.1f} {units}",
                 right=True,
             )
         plot_caption(p, grid, units)
@@ -628,7 +661,9 @@ class HistoryPlot(QWidget):
                 line(x, area.top(), x, area.bottom(), "#deffffff")
                 line(area.left(), y, area.right(), y, "#deffffff")
                 plot_caption(
-                    p, area, f"{freq:,.1f} Hz   ·   −{age:.2f} s   ·   {dbfs:.1f} dBFS",
+                    p,
+                    area,
+                    f"{freq:,.1f} Hz   ·   −{age:.2f} s   ·   {dbfs:.1f} dBFS",
                     right=True,
                 )
         plot_caption(

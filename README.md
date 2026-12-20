@@ -57,6 +57,8 @@ See BUILD.md for hash-locked native builds and PROVENANCE.md for the compiled OS
 
 ## Spectrogram duration in 0.7
 
+In **Graph settings**, **Top** and **Bottom** follow the RTA axis. Calibrated inputs show dB SPL unless **Scale** is set to **Digital**. Uncalibrated inputs show dBFS. The two ranges save independently. Older settings keep their eight-interval span, with the input offset applied to the calibrated view until you edit its bounds. Grid lines adapt to the visible range and plot height. Line traces use a fixed 2-pixel stroke.
+
 Open **Graph settings** in Split or Spectrogram. Enter **History duration** in whole seconds. Changes are saved immediately. Try 12 s to compare three sweeps in the demo. The duration is saved locally, including existing valid 0.6 preferences. Cancel leaves it unchanged.
 
 The display spans 1 to 300 seconds, ending at the newest frame or the selected point in History. A shorter span zooms in without deleting earlier frames. A longer span reveals available frames and leaves the rest blank. During Pause the same endpoint stays fixed and the axis refers to the paused timeline. Resume releases the snapshot. Latest returns to the live end. A reset, discontinuity, points-per-octave or correction change starts fresh. The duration survives a restart, the frames do not.
@@ -65,6 +67,10 @@ The 80 ms sample-timed hop is unchanged. At long spans a pixel can cover several
 
 ## Windows multichannel inputs
 
-The MSI adds **Field (ASIO)** to Start alongside **Field**. Use the ASIO shortcut (or `Field.exe --asio`) for a manufacturer’s installed 64-bit ASIO driver. The ordinary shortcut keeps the original Windows backends and avoids probing ASIO drivers. Close Field before switching. A third-party driver can stall or fail during discovery and some drivers require exclusive access. Test off show.
+Open **Field**. The Input list shows ordinary Windows inputs and then adds available ASIO inputs. Field uses an isolated process for ASIO discovery and capture, so a stalled ASIO driver cannot block ordinary input selection. An older ASIO shortcut is removed on upgrade. The desktop shortcut remains optional. No driver is installed.
 
-For [Waves SoundGrid](https://www.waves.com/support/how-to-set-up-reaper-for-soundgrid-playback-and-recording), choose **ASIO / Waves SoundGrid ASIO**, select the intended input (e.g. **Ch 44**), then **Start**. Verify **LIVE** and the expected signal. Check calibration on this path before logging. The available inputs depend on the driver’s reported channel count and current sample rate. Field requests one selected input, without setting the ASIO clock. If the clock changes, stop and refresh. Demo is synthetic. If no input appears, check driver availability, supported rate and the channel count in SoundGrid Driver Control Panel off show. No driver is installed by Field.
+For [Waves SoundGrid](https://www.waves.com/support/how-to-set-up-reaper-for-soundgrid-playback-and-recording), choose **ASIO / Waves SoundGrid ASIO**, select the intended input (e.g. **Ch 44**), then **Start**. Verify **LIVE** and the expected reading. Check calibration on this path before logging. Field requests one selected input without setting the ASIO clock. When the clock changes, stop and refresh.
+
+Disabled entries indicate missing channels, unavailable clocks or unsupported rates. If the ASIO host exposes no devices, Field checks both Windows ASIO registration views read-only. Registration alone cannot establish that a driver initialized. When safe, release exclusive use by another application and use **Refresh**. Test off show.
+
+Input timestamps use captured frame counts. Driver overflows, skipped sequences and suspected duplicate packets break the measurement window and are marked as gaps in logs. Wait for at least five new clean seconds before calibrating.

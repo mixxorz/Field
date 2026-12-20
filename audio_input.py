@@ -2,6 +2,7 @@
 """Serialized PortAudio access. Only the callback copies samples."""
 
 from concurrent.futures import ThreadPoolExecutor
+import math
 import queue
 import time
 
@@ -10,6 +11,29 @@ def channel(data, ch):
     if data.ndim != 2 or not 0 <= ch < data.shape[1]:
         raise ValueError("Invalid channel")
     return data[:, ch].copy()
+
+
+def asio_registration_hint():
+    """Explain an empty host without loading drivers or modifying registration."""
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    for view, message in (
+        (winreg.KEY_WOW64_64KEY, "64-bit ASIO registered but unavailable"),
+        (winreg.KEY_WOW64_32KEY, "Only 32-bit ASIO registered"),
+    ):
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\ASIO", 0, winreg.KEY_READ | view
+            ) as key:
+                if winreg.QueryInfoKey(key)[0]:
+                    return message
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "Could not check ASIO registration"
+    return "No ASIO drivers registered"
 
 
 class InputPackets(queue.Queue):
@@ -21,27 +45,55 @@ class InputPackets(queue.Queue):
         self.rate = rate
         self.arrived = time.monotonic()
         self.origin = None
+        self.frames = 0
+        self.prev_adc = self.prev_current = self.prev_data = None
         self.sequence = 0
+        self.dropped = 0
         self.retired = False
 
     def callback(self, data, frames, timing, status):
         if self.retired:
             return
-        if self.origin is None:
-            self.origin = time.time() - timing.currentTime
-        self.arrived = time.monotonic()
-        self.sequence += 1
-        timestamp = (
-            self.origin + timing.inputBufferAdcTime + frames / self.rate
-            if timing.inputBufferAdcTime > 0
-            else time.time()
-        )
-        try:
-            self.put_nowait(
-                (timestamp, channel(data, self.ch), bool(status), self.sequence)
+        now = time.monotonic()
+        duration = frames / self.rate
+        current, adc = timing.currentTime, timing.inputBufferAdcTime
+        # MME can supply zero, or PortAudio's small buffer offset from zero.
+        # Never mix a foreign or absent ADC epoch with wall-clock timestamps.
+        if not (adc > 0 and -duration <= current - adc <= 2):
+            adc = None
+        samples = channel(data, self.ch)
+        delta = duration
+        suspect = False
+        if adc is not None and self.prev_adc is not None:
+            delta = adc - self.prev_adc
+            # Coarse clocks alone are not evidence of repeated samples.
+            suspect = (
+                delta == 0
+                and current == self.prev_current
+                and (samples == self.prev_data).all()
             )
+        elapsed = now - self.arrived
+        gap = (
+            bool(status)
+            or suspect
+            or frames != len(samples)
+            or abs(delta - duration) > 0.059
+            or (self.sequence and elapsed > duration + 0.25)
+        )
+        if self.origin is None:
+            latency = max(0, current - adc - duration) if adc is not None else 0
+            self.origin = time.time() - latency - duration
+        elif gap:
+            self.origin += max(0, elapsed - duration)
+        self.frames += frames
+        self.arrived = now
+        self.prev_adc, self.prev_current, self.prev_data = adc, current, samples
+        self.sequence += 1
+        timestamp = self.origin + self.frames / self.rate
+        try:
+            self.put_nowait((timestamp, samples, bool(gap), self.sequence))
         except queue.Full:
-            pass
+            self.dropped = self.sequence
 
 
 class AudioInput:
@@ -49,6 +101,8 @@ class AudioInput:
 
     def __init__(self, driver=None, *, asio=False):
         self.asio = asio
+        self.remote = None
+        self.unavailable = []
         self._driver = driver
         self._stream = None  # accessed on the worker only
         self._worker = ThreadPoolExecutor(
@@ -119,24 +173,39 @@ class AudioInput:
                 sd._terminate()
             sd._initialize()
         if self.asio and not any(h["name"] == "ASIO" for h in sd.query_hostapis()):
-            raise RuntimeError(
-                "ASIO unavailable. Use the Windows MSI's Field (ASIO) shortcut."
-            )
+            raise RuntimeError("ASIO host unavailable. Check your Field installation.")
         devices = []
+        unavailable = []
         for d in sd.query_devices():
-            channels = d["max_input_channels"]
-            if not channels:
+            host = sd.query_hostapis(d["hostapi"])["name"]
+            if (host == "ASIO") != self.asio:
                 continue
-            rate = int(d["default_samplerate"])
-            if rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
-                host = sd.query_hostapis(d["hostapi"])["name"]
-                if (host == "ASIO") != self.asio:
-                    continue
-                name = host + " / " + d["name"]
-                devices.append((name, (d["index"], channels, rate)))
+            name = host + " / " + d["name"]
+            channels = d["max_input_channels"]
+            rate = d["default_samplerate"]
+            if channels <= 0:
+                reason = "No input channels"
+            elif not math.isfinite(rate) or rate <= 0:
+                reason = "Clock unavailable"
+            elif rate not in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
+                reason = f"Unsupported rate ({rate:g} Hz)"
+            else:
+                devices.append((name, (d["index"], channels, int(rate))))
+                continue
+            if self.asio:
+                unavailable.append(f"{name} · {reason}")
+        if self.asio and not devices and not unavailable:
+            hint = asio_registration_hint()
+            if hint:
+                unavailable.append(hint)
+        self.unavailable = unavailable
         return devices
 
     def _open(self, packets, device, maximum, block):
+        if device < 0:
+            self.remote.open(packets, -device - 1, maximum, block)
+            self._stream = self.remote
+            return
         sd = self._driver
         count = packets.ch + 1
         settings = dict(device=device, samplerate=packets.rate, dtype="float32")
@@ -179,7 +248,9 @@ class AudioInput:
 
     def _close(self):
         stream, self._stream = self._stream, None
-        if stream is not None:
+        if stream is not None and stream is self.remote:
+            stream.close()
+        elif stream is not None:
             try:
                 stream.abort()
             finally:

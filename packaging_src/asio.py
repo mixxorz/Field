@@ -49,6 +49,24 @@ def prepare(root):
 """
         + data[end:]
     )
+    # OSM lists the interface even if a channel has no metadata. PortAudio
+    # reads the actual selected channel format again at OpenStream. Keep
+    # that check strict, including when input channel zero is unavailable.
+    begin = data.index("        for( int a=0; a < deviceInfo->maxInputChannels")
+    end = data.index("        /* unload the driver */", begin)
+    probe = data[begin:end]
+    failure = """                result = paUnanticipatedHostError;
+                PA_ASIO_SET_LAST_ASIO_ERROR( asioError );
+                goto error_unload;"""
+    assert probe.count(failure) == 2
+    for index in ("a", "b"):
+        probe = probe.replace(
+            failure,
+            f"""                // Field, December 2026: optional discovery metadata.
+                asioDeviceInfo->asioChannelInfos[{index}].name[0] = 0;""",
+            1,
+        )
+    data = data[:begin] + probe + data[end:]
     assert "ASIOSetSampleRate(" not in data
     source.write_text(data, encoding="latin1")
     return pa

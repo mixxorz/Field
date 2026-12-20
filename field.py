@@ -1,5 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import sys, time, json, hashlib
+
+if __name__ == "__main__" and sys.platform == "win32":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+
 from pathlib import Path
 import numpy as np
 from PySide6.QtWidgets import *
@@ -7,7 +13,7 @@ from PySide6.QtCore import *
 from PySide6.QtGui import *
 from engine import Engine, Meter, db
 from reports import Report, Log, title, colors, stamp, finalize
-from plots import Plot, HistoryPlot, orange
+from plots import Plot, HistoryPlot, orange, rta_range
 from spectrogram import DEFAULT_LEVELS, MAX_HISTORY
 
 from audio_input import AudioInput
@@ -117,9 +123,8 @@ defaults = {
     "Axis": ["Log", "Third octave", "Linear"],
     "Style": ["Bars", "Line"],
     "Scale": ["Calibrated", "Digital"],
-    "Width": (2, 1, 6),
-    "Grid dB": (10, 3, 15),
     "Top dBFS": (0, -80, 30),
+    "Bottom dBFS": (-80, -200, 29),
     "History s": (4, 1, MAX_HISTORY),
 }
 
@@ -259,7 +264,7 @@ def calibration(ref, level, over):
 
 
 class Field(QWidget):
-    def __init__(self, demo=False, *, driver=None, asio=False):
+    def __init__(self, demo=False, *, driver=None, asio=False, remote=None):
         super().__init__()
         self.deviceKey = "asioDevice" if asio else "device"
         self.setWindowTitle(
@@ -272,9 +277,16 @@ class Field(QWidget):
             QSettings.IniFormat, QSettings.UserScope, "Field Audio", "Field"
         )
         self.audio = AudioInput(driver, asio=asio)
+        self.audio.remote = remote
+        self.asioProbe = None
+        self.asioReady = False
+        self.asioTimer = QTimer(self)
+        self.asioTimer.setInterval(50)
+        self.asioTimer.timeout.connect(self.checkAsio)
         self.index = None
         self.exitPending = self.recordPending = False
         self.keepDemo = self.driverReady = False
+        self.noAsioInputs = False
         self.inputTimer = QTimer(self)
         self.inputTimer.setInterval(15)
         self.inputTimer.timeout.connect(self.checkInput)
@@ -284,6 +296,28 @@ class Field(QWidget):
         self.opts = {k: v[0] for k, v in defaults.items()}
         old = self.get("plot", {})
         self.opts.update({k: v for k, v in old.items() if k in defaults})
+        top = self.opts["Top dBFS"]
+        if type(top) is not int or not -80 <= top <= 30:
+            top = self.opts["Top dBFS"] = 0
+        grid = old.get("Grid dB", 10)
+        if type(grid) is not int or not 3 <= grid <= 15:
+            grid = 10
+        bottom = old.get("Bottom dBFS")
+        if type(bottom) is not int or not -200 <= bottom < top:
+            self.opts["Bottom dBFS"] = top - 8 * grid
+        # Before independent bounds, SPL used eight grid intervals from Top,
+        # even if a separate digital Bottom had already been saved.
+        self.opts["SPL baseline"] = [top, top - 8 * grid]
+        for key in ("SPL baseline", "SPL range"):
+            pair = old.get(key)
+            if (
+                isinstance(pair, list)
+                and len(pair) == 2
+                and all(type(x) in (float, int) and -200 <= x <= 240 for x in pair)
+                and round(pair[0] - pair[1], 2) >= 1
+                and (key == "SPL range" or pair[0] <= 30)
+            ):
+                self.opts[key] = [round(x, 2) for x in pair]
         duration = self.opts["History s"]
         if type(duration) is not int or not 1 <= duration <= MAX_HISTORY:
             self.opts["History s"] = defaults["History s"][0]
@@ -522,8 +556,70 @@ class Field(QWidget):
         self.keepDemo = False
         self.driverReady = False
         self.status.setToolTip("")
+        if self.audio.remote:
+            self.asioReady = False
+            self.asioProbe = None
         self.audio.scan(refresh)
         self.syncInputControls()
+
+    def preferredDevice(self):
+        return self.get(
+            self.deviceKey, self.get("asioDevice", "") if self.audio.remote else ""
+        )
+
+    def probeAsio(self):
+        # Run only after the previous stream has closed on the audio worker.
+        if self.audio.remote:
+            self.asioProbe = self.audio.remote.scan()
+            self.asioTimer.start()
+
+    def checkAsio(self):
+        if self.audio.operation == "scan" or not self.asioProbe.done():
+            return
+        self.asioTimer.stop()
+        try:
+            devices, notes = self.asioProbe.result()
+            self.asioReady = True
+        except Exception as error:
+            devices, notes = [], [f"ASIO unavailable · {error or 'Refresh to retry'}"]
+        self.asioProbe = None
+        # Append without rebuilding the active regular input, calibration or log.
+        names = [name for name, _ in devices]
+        box = self.device
+        box.blockSignals(True)
+        if box.itemData(box.count() - 1) is None:
+            box.removeItem(box.count() - 1)
+        self.noAsioInputs = self.asioReady and not devices and box.count() == 1
+        for name, (index, count, rate) in devices:
+            at = box.count() - 1  # immediately before Demo
+            if names.count(name) > 1:
+                self.ambiguous.add(at)
+                name += f" #{index}"
+            # Negative IDs are local to the helper. Never pass them to PortAudio.
+            box.insertItem(at, name, (-index - 1, count, rate))
+        self.addInputNotes(notes)
+        box.blockSignals(False)
+        if (
+            not self.keepDemo
+            and self.index is None
+            and not self.timer.isActive()
+            and not self.log
+        ):
+            saved = self.preferredDevice()
+            at = box.findText(saved) if saved else 0
+            if at >= 0 and box.itemData(at) is not None:
+                box.setCurrentIndex(at)
+        self.syncInputControls()
+
+    def addInputNotes(self, notes):
+        for reason in notes:
+            self.device.addItem(reason)
+            item = self.device.model().item(self.device.count() - 1)
+            item.setEnabled(False)
+            item.setToolTip(reason)
+        if notes:
+            width = self.device.view().sizeHintForColumn(0)
+            self.device.view().setMinimumWidth(min(580, max(0, width + 28)))
 
     def installDevices(self, devices):
         self.device.blockSignals(True)
@@ -537,15 +633,21 @@ class Field(QWidget):
                 i, names[i] + " #" + str(self.device.itemData(i)[0])
             )
         self.device.addItem("Demo signal · synthetic", (None, 1, 48000))
-        idx = self.device.findText(self.get(self.deviceKey, ""))
+        idx = self.device.findText(self.preferredDevice())
         keep = self.keepDemo
-        if keep or (idx < 0 and self.get(self.deviceKey, "")):
+        if keep or (idx < 0 and self.preferredDevice()):
             idx = self.device.count() - 1
+        self.noAsioInputs = self.driverReady and self.audio.asio and not devices
+        if self.driverReady:
+            self.addInputNotes(self.audio.unavailable)
+        if self.audio.remote and self.asioProbe:
+            self.addInputNotes(["Scanning ASIO…"])
         self.device.setCurrentIndex(max(0, idx))
         self.device.setToolTip(self.device.currentText())
         self.device.blockSignals(False)
         if not keep:
             self.select()
+            self.keepDemo = False
 
     def select(self):
         self.keepDemo = self.device.currentData()[0] is None
@@ -553,11 +655,17 @@ class Field(QWidget):
         self.index, n, self.rate = self.device.currentData()
         self.ch.blockSignals(True)
         self.ch.clear()
-        self.ch.addItems(["Ch " + str(i + 1) for i in range(n)])
+        labels = [f"Ch {i+1}" for i in range(n)]
+        self.ch.addItems(labels)
+        self.ch.ensurePolished()
+        # Left padding, text, separation and the fixed right-hand chevron.
+        self.ch.setFixedWidth(
+            max(map(self.ch.fontMetrics().horizontalAdvance, labels)) + 42
+        )
         self.channelkey = "channels/" + key(self.device.currentText(), 0, self.rate)
         fallback = (
             self.get("channel", 0)
-            if self.device.currentText() == self.get(self.deviceKey, "")
+            if self.device.currentText() == self.preferredDevice()
             else 0
         )
         self.ch.setCurrentIndex(
@@ -600,6 +708,8 @@ class Field(QWidget):
             else (self.tempOffset if self.volatile else self.get(self.calkey, None))
         )
         self.badge.setText(self.caltext())
+        if getattr(self, "graphPanel", None):
+            self.graphPanel.syncRange()
         self.newEngine()
         self.view()
         self.display()
@@ -822,11 +932,24 @@ class Field(QWidget):
         v = spin.value()
         e = self.engine
         if idx < 3:
+            if self.timer.isActive() and hasattr(self, "pending"):
+                # Drain any overflow or clip received while the dialog was open.
+                self.poll()
+                if (
+                    time.monotonic() - self.pending.arrived > 0.25
+                    or self.pending.dropped > self.expected
+                ):
+                    return self.warn("Wait for a continuous live input.")
+                e = self.engine
             if not self.timer.isActive() or e.ticks < 50:
                 return self.warn("Run the input for at least 5 seconds.")
-            if len(e.calhistory) < 50 or any(r[2] for r in e.calhistory):
+            if (
+                len(e.calhistory) < 50
+                or any(r[2] for r in e.calhistory)
+                or np.any(np.abs(e.pending) >= 0.999)
+            ):
                 return self.warn("Wait for five clean seconds after an overload.")
-            if idx < 2 and np.ptp(np.asarray(e.calhistory)[:, 0]) > 0.5:
+            if np.ptp(np.asarray(e.calhistory)[:, 0 if idx < 2 else 1]) > 0.5:
                 return self.warn(
                     "Calibrator varies by more than 0.5 dB. Let it stabilize for five seconds."
                 )
@@ -865,14 +988,14 @@ class Field(QWidget):
         hardware = self.index is not None
         self.run.setEnabled(not (hardware and op in ("scan", "close")))
         self.record.setEnabled(not (hardware and op))
-        self.refresh.setEnabled(self.log is None and not op)
+        self.refresh.setEnabled(self.log is None and not op and self.asioProbe is None)
         if self.timer.isActive():
             return
         status = {
             "scan": "Refreshing devices…",
             "open": "Opening input…",
             "close": "Closing input…",
-        }.get(op, "STOPPED")
+        }.get(op, "No ASIO inputs" if self.noAsioInputs else "STOPPED")
         self.status.setText(status)
 
     def checkInput(self):
@@ -886,6 +1009,7 @@ class Field(QWidget):
             if operation == "open":
                 self.stop()
             elif operation == "scan":
+                self.probeAsio()
                 self.installDevices([])
             self.syncInputControls()
             if not self.timer.isActive():
@@ -903,9 +1027,8 @@ class Field(QWidget):
             return
         if op == "scan":
             self.driverReady = True
+            self.probeAsio()
             self.installDevices(data)
-            if self.audio.asio and not data and not self.timer.isActive():
-                self.status.setText("No ASIO inputs")
         elif op == "open":
             self.timer.start(10)
             if self.recordPending:
@@ -930,11 +1053,9 @@ class Field(QWidget):
             return
         self.reset()
         self.expected = 0
-        self.dropped = False
         self.origin = time.time()
         self.t = 0
         self.last = self.origin
-        self.last_adc = None
         self.run.setText("Stop")
         if self.index is None:
             self.keepDemo = True
@@ -981,28 +1102,18 @@ class Field(QWidget):
                 count = self.pending.qsize()
                 if not count and time.monotonic() - self.pending.arrived <= 2:
                     return
-                if count and self.expected == 0:
-                    self.status.setText("LIVE")
                 for _ in range(count):
                     t, x, bad, seq = self.pending.get_nowait()
-                    self.dropped = seq != self.expected + 1
+                    if bad or seq != self.expected + 1:
+                        if self.status.text() != "Input gap":
+                            self.gap(t, "Input discontinuity")
+                            self.status.setText("Input gap")
+                    if bad or seq <= self.expected:
+                        self.expected = max(seq, self.expected)
+                        continue
                     self.expected = seq
-                    if (
-                        bad
-                        or self.dropped
-                        or self.last_adc is not None
-                        and (
-                            t - self.last_adc > len(x) / self.rate + 0.059
-                            or t <= self.last_adc
-                        )
-                    ):
-                        if self.last_adc is not None and t <= self.last_adc:
-                            raise ValueError(
-                                "Input clock moved backwards. Restart the device."
-                            )
-                        self.gap(t, "Input discontinuity")
-                        self.dropped = False
-                    self.last_adc = t
+                    if self.status.text() != "LIVE":
+                        self.status.setText("LIVE")
                     self.consume(t, x)
                 if time.monotonic() - self.pending.arrived > 2:
                     raise RuntimeError(
@@ -1148,35 +1259,72 @@ class Field(QWidget):
         panel.setAttribute(Qt.WA_DeleteOnClose)
         panel.finished.connect(lambda _: setattr(self, "graphPanel", None))
         layout = QGridLayout(panel)
+        bounds = []
         for i, (key, choices) in enumerate(defaults.items()):
             title = "History duration" if key == "History s" else key
+            label = QLabel(title)
             value = self.opts[key]
-            if isinstance(choices, list):
+            if key in ("Top dBFS", "Bottom dBFS"):
+                ctrl = DecimalInput()
+                bounds.append((label, ctrl))
+            elif isinstance(choices, list):
                 ctrl = combo(choices, choices.index(value))
-                signal = ctrl.currentTextChanged
+                ctrl.currentTextChanged.connect(
+                    lambda v, k=key: self.graphChanged(k, v)
+                )
             else:
                 ctrl = IntegerInput()
                 ctrl.setRange(*choices[1:])
                 ctrl.setValue(value)
-                if key == "History s":
-                    ctrl.setSuffix(" s")
-                signal = ctrl.valueChanged
+                ctrl.setSuffix(" s")
+                ctrl.valueChanged.connect(lambda v, k=key: self.graphChanged(k, v))
             ctrl.setAccessibleName(title)
-            signal.connect(lambda v, k=key: self.graphChanged(k, v))
-            row, col = divmod(i, 4)
-            layout.addWidget(QLabel(title), row * 2, col)
+            row, col = divmod(i, 3)
+            layout.addWidget(label, row * 2, col)
             layout.addWidget(ctrl, row * 2 + 1, col)
+        (_, top), (_, bottom) = bounds
+
+        def syncRange():
+            units, high, low = rta_range(self.opts, self.offset)
+            spl = units == "dB SPL"
+            for (label, ctrl), name in zip(bounds, ("Top", "Bottom")):
+                label.setText(f"{name} {units}")
+                ctrl.setAccessibleName(label.text())
+            with QSignalBlocker(top), QSignalBlocker(bottom):
+                for ctrl in (top, bottom):
+                    ctrl.setDecimals(2 if spl else 0)
+                top.setRange(max(-200 if spl else -80, low + 1), 240 if spl else 30)
+                bottom.setRange(-200, high - 1)
+                top.setValue(high)
+                bottom.setValue(low)
+
+        def editRange():
+            spl = rta_range(self.opts, self.offset)[0] == "dB SPL"
+            if spl:
+                self.graphChanged("SPL range", [top.value(), bottom.value()])
+            else:
+                for key, control in (("Top dBFS", top), ("Bottom dBFS", bottom)):
+                    self.graphChanged(key, int(control.value()))
+            top.setMinimum(max(-200 if spl else -80, bottom.value() + 1))
+            bottom.setMaximum(top.value() - 1)
+
+        panel.syncRange = syncRange
+        syncRange()
+        top.valueChanged.connect(editRange)
+        bottom.valueChanged.connect(editRange)
         done = button("Done", panel.accept, "primary")
         done.setAutoDefault(False)
-        layout.addWidget(done, 3, 3)
+        layout.addWidget(done, 4, 2)
         panel.adjustSize()
         panel.move(self.mapToGlobal(QPoint((self.width() - panel.width()) // 2, 10)))
         panel.show()
 
     def graphChanged(self, key, value):
-        if value == self.opts[key]:
+        if value == self.opts.get(key):
             return
         self.opts[key] = value
+        if key == "Scale" and getattr(self, "graphPanel", None):
+            self.graphPanel.syncRange()
         self.put("plot", self.opts)
         self.water.update()
         self.rta.update()
@@ -1390,6 +1538,9 @@ class Field(QWidget):
             self.setEnabled(False)
             event.ignore()
             return
+        self.asioTimer.stop()
+        if self.audio.remote:
+            self.audio.remote.dispose()
         self.audio.dispose()
         event.accept()
 
@@ -1416,16 +1567,14 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     smoke = "--smoke" in sys.argv
-    asio = sys.platform == "win32" and "--asio" in sys.argv
+    remote = None
     if sys.platform == "win32":
-        # sounddevice tests for presence of the variable, even when set to "0".
         import os
+        from asio_host import AsioHost
 
-        if asio:
-            os.environ["SD_ENABLE_ASIO"] = "1"
-        else:
-            os.environ.pop("SD_ENABLE_ASIO", None)
-    w = Field(smoke or "--demo" in sys.argv, asio=asio)
+        os.environ.pop("SD_ENABLE_ASIO", None)
+        remote = AsioHost()
+    w = Field(smoke or "--demo" in sys.argv, remote=remote)
     if "--spectrogram" in sys.argv:
         w.mode.setCurrentIndex(2)
     w.show()
@@ -1433,6 +1582,9 @@ def main():
 
         def verify():
             try:
+                if "--require-asio" in sys.argv and w.asioProbe is not None:
+                    captureTimer.start(250)
+                    return
                 number = w.cards[0][3]
                 assert (
                     Reading.family == "Kode Mono"
@@ -1457,6 +1609,8 @@ def main():
                     w.mode.setCurrentIndex(0)
                     app.processEvents()
                 assert w.grab().save("Field-live.png")
+                if "--require-asio" in sys.argv:
+                    assert w.asioReady, "Isolated ASIO discovery did not complete"
                 if sys.stdout:
                     print("PASS: entry point, demo, FFT, Qt render", flush=True)
                 w.close()
