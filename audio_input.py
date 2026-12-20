@@ -45,25 +45,52 @@ class InputPackets(queue.Queue):
         self.rate = rate
         self.arrived = time.monotonic()
         self.origin = None
+        self.frames = 0
+        self.prev_adc = self.prev_current = self.prev_data = None
         self.sequence = 0
         self.retired = False
 
     def callback(self, data, frames, timing, status):
         if self.retired:
             return
-        if self.origin is None:
-            self.origin = time.time() - timing.currentTime
-        self.arrived = time.monotonic()
-        self.sequence += 1
-        timestamp = (
-            self.origin + timing.inputBufferAdcTime + frames / self.rate
-            if timing.inputBufferAdcTime > 0
-            else time.time()
-        )
-        try:
-            self.put_nowait(
-                (timestamp, channel(data, self.ch), bool(status), self.sequence)
+        now = time.monotonic()
+        duration = frames / self.rate
+        current, adc = timing.currentTime, timing.inputBufferAdcTime
+        # MME can supply zero, or PortAudio's small buffer offset from zero.
+        # Never mix a foreign or absent ADC epoch with wall-clock timestamps.
+        if not (adc > 0 and -duration <= current - adc <= 2):
+            adc = None
+        samples = channel(data, self.ch)
+        delta = duration
+        suspect = False
+        if adc is not None and self.prev_adc is not None:
+            delta = adc - self.prev_adc
+            # Coarse clocks alone are not evidence of repeated samples.
+            suspect = (
+                delta == 0
+                and current == self.prev_current
+                and (samples == self.prev_data).all()
             )
+        elapsed = now - self.arrived
+        gap = (
+            bool(status)
+            or suspect
+            or frames != len(samples)
+            or abs(delta - duration) > 0.059
+            or (self.sequence and elapsed > duration + 0.25)
+        )
+        if self.origin is None:
+            latency = max(0, current - adc - duration) if adc is not None else 0
+            self.origin = time.time() - latency - duration
+        elif gap:
+            self.origin += max(0, elapsed - duration)
+        self.frames += frames
+        self.arrived = now
+        self.prev_adc, self.prev_current, self.prev_data = adc, current, samples
+        self.sequence += 1
+        timestamp = self.origin + self.frames / self.rate
+        try:
+            self.put_nowait((timestamp, samples, bool(gap), self.sequence))
         except queue.Full:
             pass
 

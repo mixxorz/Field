@@ -833,11 +833,21 @@ class Field(QWidget):
         v = spin.value()
         e = self.engine
         if idx < 3:
+            if self.timer.isActive() and hasattr(self, "pending"):
+                # Drain any overflow or clip received while the dialog was open.
+                self.poll()
+                if time.monotonic() - self.pending.arrived > 0.25:
+                    return self.warn("Wait for a continuous live input.")
+                e = self.engine
             if not self.timer.isActive() or e.ticks < 50:
                 return self.warn("Run the input for at least 5 seconds.")
-            if len(e.calhistory) < 50 or any(r[2] for r in e.calhistory):
+            if (
+                len(e.calhistory) < 50
+                or any(r[2] for r in e.calhistory)
+                or np.any(np.abs(e.pending) >= 0.999)
+            ):
                 return self.warn("Wait for five clean seconds after an overload.")
-            if idx < 2 and np.ptp(np.asarray(e.calhistory)[:, 0]) > 0.5:
+            if np.ptp(np.asarray(e.calhistory)[:, 0 if idx < 2 else 1]) > 0.5:
                 return self.warn(
                     "Calibrator varies by more than 0.5 dB. Let it stabilize for five seconds."
                 )
@@ -939,11 +949,9 @@ class Field(QWidget):
             return
         self.reset()
         self.expected = 0
-        self.dropped = False
         self.origin = time.time()
         self.t = 0
         self.last = self.origin
-        self.last_adc = None
         self.run.setText("Stop")
         if self.index is None:
             self.keepDemo = True
@@ -990,28 +998,18 @@ class Field(QWidget):
                 count = self.pending.qsize()
                 if not count and time.monotonic() - self.pending.arrived <= 2:
                     return
-                if count and self.expected == 0:
-                    self.status.setText("LIVE")
                 for _ in range(count):
                     t, x, bad, seq = self.pending.get_nowait()
-                    self.dropped = seq != self.expected + 1
+                    if bad or seq != self.expected + 1:
+                        if self.status.text() != "Input gap":
+                            self.gap(t, "Input discontinuity")
+                            self.status.setText("Input gap")
+                    if bad or seq <= self.expected:
+                        self.expected = max(seq, self.expected)
+                        continue
                     self.expected = seq
-                    if (
-                        bad
-                        or self.dropped
-                        or self.last_adc is not None
-                        and (
-                            t - self.last_adc > len(x) / self.rate + 0.059
-                            or t <= self.last_adc
-                        )
-                    ):
-                        if self.last_adc is not None and t <= self.last_adc:
-                            raise ValueError(
-                                "Input clock moved backwards. Restart the device."
-                            )
-                        self.gap(t, "Input discontinuity")
-                        self.dropped = False
-                    self.last_adc = t
+                    if self.status.text() != "LIVE":
+                        self.status.setText("LIVE")
                     self.consume(t, x)
                 if time.monotonic() - self.pending.arrived > 2:
                     raise RuntimeError(

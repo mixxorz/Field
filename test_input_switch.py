@@ -234,6 +234,53 @@ class InputSwitch(unittest.TestCase):
         wait_input(w)
         self.assertFalse(w.isVisible())
 
+    def test_calibration_uses_samples_and_rejects_gaps(self):
+        w = self.w
+        w.run.click()
+        wait_input(w)
+        cb = self.driver.streams[-1].args["callback"]
+        data = np.column_stack((np.zeros(960), tone()[:960]))
+
+        def feed(first, count):
+            for i in range(first, first + count):
+                now = 10 + i / 50
+                # Coarsely quantized/zero/foreign/backstepping ADC timestamps.
+                adc = (0, 0.001, now - 0.02, now - 0.04, now - 0.061)[i % 5]
+                cb(
+                    data,
+                    960,
+                    SimpleNamespace(currentTime=now, inputBufferAdcTime=adc),
+                    False,
+                )
+                if i % 5 == 4:
+                    w.poll()
+
+        with patch.object(
+            field, "form", return_value={"Method": "94 dB calibrator"}
+        ), patch.object(w, "warn") as warning:
+            feed(0, 260)
+            self.assertEqual(w.engine.ticks, 52)
+            cb(
+                data,
+                960,
+                SimpleNamespace(currentTime=15.2, inputBufferAdcTime=15.18),
+                True,
+            )
+            w.cal.click()
+            self.assertIsNone(w.offset)
+            self.assertEqual(w.engine.ticks, 0)
+            feed(261, 255)
+            self.assertTrue(w.timer.isActive())
+            send(self.driver.streams[-1])
+            send(self.driver.streams[-1])
+            w.cal.click()
+            self.assertIsNone(w.offset)
+            self.assertTrue(w.timer.isActive())
+            self.assertEqual(w.engine.ticks, 0)
+            feed(0, 300)
+            w.cal.click()
+            self.assertAlmostEqual(w.offset, 117.02, delta=0.1)
+
     def test_record_after_open(self):
         w, d = self.w, self.driver
         with tempfile.TemporaryDirectory() as tmp, patch.object(
