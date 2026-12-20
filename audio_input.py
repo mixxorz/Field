@@ -47,7 +47,8 @@ class InputPackets(queue.Queue):
 class AudioInput:
     """One worker per window. Only the newest request can deliver a result."""
 
-    def __init__(self, driver=None):
+    def __init__(self, driver=None, *, asio=False):
+        self.asio = asio
         self._driver = driver
         self._stream = None  # accessed on the worker only
         self._worker = ThreadPoolExecutor(
@@ -84,6 +85,10 @@ class AudioInput:
             self._request("close", self._close)
 
     def dispose(self):
+        # PortAudio initializes ASIO COM on this worker. Balance it here
+        # before sounddevice's main-thread atexit handler runs.
+        if self.asio and getattr(self._driver, "_initialized", 0):
+            self._worker.submit(self._driver._terminate)
         self._worker.shutdown(wait=False)
 
     def _devices(self, refresh):
@@ -91,12 +96,32 @@ class AudioInput:
             # Import initializes PortAudio and can itself stall on device probing.
             import sounddevice
 
+            import sys
+
+            if sys.platform == "win32" and getattr(sys, "frozen", False):
+                from pathlib import Path
+
+                suffix = "-asio" if self.asio else ""
+                expected = (
+                    Path(sys._MEIPASS)
+                    / "_sounddevice_data"
+                    / "portaudio-binaries"
+                    / f"libportaudio64bit{suffix}.dll"
+                )
+                if Path(sounddevice._libname).resolve() != expected.resolve():
+                    raise RuntimeError(
+                        "Unexpected PortAudio library. Check your installation."
+                    )
             self._driver = sounddevice
         sd = self._driver
         if refresh and hasattr(sd, "_terminate"):
             if sd._initialized:
                 sd._terminate()
             sd._initialize()
+        if self.asio and not any(h["name"] == "ASIO" for h in sd.query_hostapis()):
+            raise RuntimeError(
+                "ASIO unavailable. Use the Windows MSI's Field (ASIO) shortcut."
+            )
         devices = []
         for d in sd.query_devices():
             channels = d["max_input_channels"]
@@ -104,7 +129,10 @@ class AudioInput:
                 continue
             rate = int(d["default_samplerate"])
             if rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
-                name = sd.query_hostapis(d["hostapi"])["name"] + " / " + d["name"]
+                host = sd.query_hostapis(d["hostapi"])["name"]
+                if (host == "ASIO") != self.asio:
+                    continue
+                name = host + " / " + d["name"]
                 devices.append((name, (d["index"], channels, rate)))
         return devices
 
@@ -112,7 +140,16 @@ class AudioInput:
         sd = self._driver
         count = packets.ch + 1
         settings = dict(device=device, samplerate=packets.rate, dtype="float32")
-        if hasattr(sd, "check_input_settings"):
+        if self.asio:
+            # Exactly one selector per stream channel. The callback receives
+            # column zero, while the UI/log/calibration retain the physical index.
+            if not 0 <= packets.ch < maximum:
+                raise ValueError("Invalid ASIO input")
+            packets.selector = sd.AsioSettings(channel_selectors=[packets.ch])
+            settings["extra_settings"] = packets.selector
+            packets.ch = 0
+            count = 1
+        elif hasattr(sd, "check_input_settings"):
             for count in dict.fromkeys([count, max(2, count), maximum]):
                 if packets.retired:
                     return

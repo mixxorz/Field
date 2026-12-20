@@ -31,7 +31,7 @@ a = Analysis(
     datas=extras + [("fonts/KodeMono.ttf", "fonts"), ("fonts/OFL.txt", "fonts"), ("LICENSE", "."), ("NOTICE.md", ".")],
     excludes=["scipy.datasets", "scipy.io.matlab.tests", "pytest", "tkinter"],
 )
-# The Windows wheel includes ASIO and foreign-architecture DLLs we do not use.
+# The Windows wheel includes ASIO and foreign DLLs. native.py installs our own ASIO build.
 if sys.platform == "win32":
     a.binaries = [
         b

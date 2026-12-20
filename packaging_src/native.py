@@ -146,6 +146,10 @@ if __name__ == "__main__":
     else:
         if sys.platform == "darwin":
             fuse()
+        if sys.platform == "win32":
+            import asio
+
+            asio.build()
         compliance()
         run(
             sys.executable,
@@ -155,6 +159,10 @@ if __name__ == "__main__":
             "Field.spec",
             env=dict(os.environ, FIELD_BUNDLE="1"),
         )
+        if sys.platform == "win32":
+            target = Path("dist/Field/_internal/_sounddevice_data/portaudio-binaries")
+            assert list(target.glob("*.dll")) == [target / "libportaudio64bit.dll"]
+            shutil.copy("build/libportaudio64bit-asio.dll", target)
         if sys.platform == "darwin":
             app = Path("dist/Field.app")
             audit(app)

@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {throw 'Requires a disposable GitHub runner'}
+$asioLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field (ASIO).lnk'
+if (Test-Path $asioLink) {throw 'Existing ASIO shortcut'}
 $path = "$env:LOCALAPPDATA\Programs\Field"
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Field.lnk'
 $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Field.lnk'
@@ -109,8 +111,16 @@ if (!(Test-Path $desktop) -or $desktopItem.TargetPath -ne "$path\Field.exe") {th
 Write-Host "Verified desktop shortcut to $($desktopItem.TargetPath)"
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
+$asio = (New-Object -ComObject WScript.Shell).CreateShortcut($asioLink)
+if ($asio.TargetPath -ne "$path\Field.exe" -or $asio.Arguments -ne '--asio') {throw 'ASIO shortcut'}
+$dll = "$path\_internal\_sounddevice_data\portaudio-binaries\libportaudio64bit-asio.dll"
+if ((Get-FileHash $dll).Hash -ne (Get-FileHash 'build/libportaudio64bit-asio.dll').Hash) {throw 'ASIO DLL mismatch'}
+Move-Item Field-live.png standard-live.png
+$p = Start-Process $asio.TargetPath -ArgumentList "$($asio.Arguments) --smoke --require-driver --require-updater" -PassThru
+if (!$p.WaitForExit(90000) -or $p.ExitCode -or !(Test-Path Field-live.png)) {throw 'Installed ASIO host smoke failed'}
+Write-Host 'Verified installed Field (ASIO) shortcut target and ASIO host discovery'
 if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
-foreach ($file in 'LICENSE','NOTICE.md','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
+foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
     if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
 # Reject a downgrade and leave the working install untouched.
@@ -118,6 +128,7 @@ $older = Start-Process msiexec.exe -ArgumentList "/i `"$pwd\prior.msi`" /qn /nor
 if ($older.ExitCode -ne 1603 -or !(Select-String -Quiet -SimpleMatch 'A newer Field version is already installed.' -Path installer-downgrade.log)) {throw 'Downgrade guard failed'}
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Downgrade changed the installed version'}
 Run-Installer /x $msi
+if (Test-Path $asioLink) {throw 'ASIO shortcut left after uninstall'}
 if ((Test-Path $link) -or (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
 if (Test-Path $desktop) {throw 'Desktop shortcut left after uninstall'}
 Run-Installer /i "$pwd\prior.msi"
