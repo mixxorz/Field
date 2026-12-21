@@ -14,7 +14,7 @@ The harness clicks Start in a 1320 × 900 split view with three meters. A paced 
 ## Where the time goes
 
 * The callback requests 20 ms packets and the host’s low latency setting with a fallback to the host default. The bounded queue covers 3.2 s. The UI checks every 10 ms and skips empty ticks. All four runs completed all 50 measurement blocks.
-* With Fast averaging, the p95 time from packet end to processing completion was 6.4 ms with 4 s history and 10.7 ms with 300 s. Per-packet analysis p95 was 1.57 and 1.49 ms respectively. Spectrogram paint p95 increased from 6.91 to 20.41 ms. The spectrogram still uses its own 16,384-sample FFT and 80 ms hop.
+* With Fast averaging, the p95 time from packet end to processing completion was 6.4 ms with 4 s history and 10.7 ms with 300 s. Per-packet analysis p95 was 1.57 and 1.49 ms respectively. Spectrogram paint p95 increased from 6.91 to 20.41 ms. These historical figures used a 16,384-sample spectrogram FFT and 80 ms hop. The weighted spectrogram now uses 40 ms.
 * RTA averaging uses elapsed sample time. Fast and Slow meter previews start from the last committed filter state and never advance logging or Leq. The 100 ms overload recovery decision remains intact.
 * The producer models no device buffering or output path. Host settings are requests, not guarantees. Verify with a physical loopback and high-speed camera on the target Mac and Windows systems. Check for input overflows under CPU load and at high sample rates, and compare the same audio with logging on and off.
 
