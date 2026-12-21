@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    audio::{self, Device, Input, Packet},
+    dsp::*,
+    raster::Raster,
+    report::*,
+    settings::{Settings, identity},
+};
+use anyhow::{Result, ensure};
+use crossbeam_channel::Receiver;
+use serde_json::{Value, json};
+use std::{f64::consts::TAU, path::PathBuf, time::Instant};
+pub const CAL: [&str; 5] = [
+    "94 dB calibrator",
+    "114 dB calibrator",
+    "Match A Slow reference",
+    "Manual offset",
+    "Clear calibration",
+];
+type Scan = Receiver<Result<Vec<Device>>>;
+pub struct Live {
+    pub prefs: Settings,
+    pub devices: Vec<Device>,
+    pub dev: Device,
+    pub ch: usize,
+    pub e: Engine,
+    pub raster: Raster,
+    pub log: Option<Log>,
+    pub finished: Option<PathBuf>,
+    pub running: bool,
+    pub pending: bool,
+    pub ready: [bool; 2],
+    pub notices: Vec<String>,
+    pub error: String,
+    scans: [Option<Scan>; 2],
+    selected: bool,
+    driver: Option<Input>,
+    origin: f64,
+    started: Instant,
+    arrived: Option<Instant>,
+    opened: bool,
+    expected: u64,
+    extra: f64,
+    profile: Value,
+    record_start: f64,
+    rng: u64,
+}
+impl Live {
+    pub fn new(prefs: Settings, demo: bool) -> Self {
+        let e = Engine::new(48000, prefs.slots(), Some(120.));
+        let mut s = Self {
+            prefs,
+            devices: vec![],
+            dev: Device::demo(),
+            ch: 0,
+            e,
+            raster: Raster::default(),
+            log: None,
+            finished: None,
+            running: false,
+            pending: false,
+            ready: [false, !cfg!(windows)],
+            notices: vec![],
+            error: String::new(),
+            scans: [None, None],
+            selected: demo,
+            driver: None,
+            origin: 0.,
+            started: Instant::now(),
+            arrived: None,
+            opened: false,
+            expected: 0,
+            extra: 0.,
+            profile: Value::Null,
+            record_start: 0.,
+            rng: 21,
+        };
+        s.refresh();
+        s.reset();
+        if demo {
+            s.start()
+        }
+        s
+    }
+    pub fn demo(&self) -> bool {
+        self.dev.index < 0
+    }
+    pub fn locked(&self) -> bool {
+        self.pending || self.log.is_some()
+    }
+    pub fn volatile(&self, d: &Device) -> bool {
+        self.devices.iter().filter(|x| x.name == d.name).count() > 1
+    }
+    pub fn caltext(&self) -> String {
+        if self.demo() {
+            "SIMULATED  ·  +120 dB".into()
+        } else if let Some(v) = self.e.offset {
+            format!(
+                "{}  ·  +{v:.2} dB",
+                if self.volatile(&self.dev) {
+                    "TEMPORARY"
+                } else {
+                    "CALIBRATED"
+                }
+            )
+        } else {
+            "UNCALIBRATED  ·  dBFS".into()
+        }
+    }
+    pub fn refresh(&mut self) {
+        if self.running || self.locked() {
+            return;
+        }
+        self.devices.clear();
+        self.notices.clear();
+        self.selected = false;
+        self.ready = [false, !cfg!(windows)];
+        self.scans = [
+            Some(audio::scan(false)),
+            cfg!(windows).then(|| audio::scan(true)),
+        ];
+    }
+    pub fn scanning(&self) -> bool {
+        self.scans.iter().any(Option::is_some)
+    }
+    pub fn status(&self) -> &'static str {
+        if !self.running {
+            return if self.scanning() {
+                "Refreshing devices…"
+            } else {
+                "Stopped"
+            };
+        }
+        if self.demo() {
+            return "DEMO";
+        }
+        if self.arrived.is_some() {
+            if self.e.elapsed < self.e.gap_until {
+                return "Input gap";
+            }
+            return "LIVE";
+        }
+        if self.started.elapsed().as_secs() >= 3 {
+            "Waiting for driver…"
+        } else if self.opened {
+            "Waiting for audio…"
+        } else {
+            "Opening input…"
+        }
+    }
+    pub fn choose(&mut self, d: Device, ch: Option<usize>) -> Result<()> {
+        ensure!(
+            !self.locked() && d.supported(),
+            "Unavailable device or recording active"
+        );
+        self.stop();
+        self.selected = true;
+        let volatile = self.volatile(&d);
+        let key = format!("channels/{}", identity(&d, 0));
+        let fallback = if self.prefs.data["device"] == d.name {
+            self.prefs.idx("channel")
+        } else {
+            0
+        };
+        self.ch = ch
+            .unwrap_or_else(|| {
+                if volatile {
+                    0
+                } else {
+                    self.prefs.data[&key]
+                        .as_u64()
+                        .map(|v| v as usize)
+                        .unwrap_or(fallback)
+                }
+            })
+            .min(d.channels - 1);
+        self.dev = d;
+        let hash = identity(&self.dev, self.ch);
+        let p = &mut self.prefs.data;
+        let offset = if self.dev.index < 0 {
+            Some(120.)
+        } else if volatile {
+            None
+        } else {
+            p[key] = json!(self.ch);
+            p["device"] = json!(self.dev.name);
+            p[format!("offset/{hash}")]
+                .as_f64()
+                .filter(|v| (30.0..=210.).contains(v))
+        };
+        self.profile = if volatile {
+            Value::Null
+        } else {
+            p[format!("profile/{hash}")].clone()
+        };
+        self.e.offset = offset;
+        self.reset();
+        self.prefs.save()
+    }
+    pub fn reset(&mut self) {
+        if self.locked() {
+            return;
+        }
+        self.e = Engine::new(self.dev.rate, self.prefs.slots(), self.e.offset);
+        self.configure(true);
+    }
+    pub fn configure(&mut self, all: bool) {
+        let s = &self.prefs;
+        let r = &mut self.e.rta;
+        if all {
+            r.band(PPO[s.idx("band").min(5)])
+        }
+        r.tau = [0.125, 1., 0.][s.idx("avg").min(2)];
+        let hold = s.data["rtaPeakHold"].as_f64().unwrap_or(0.);
+        if all || r.hold != (hold * self.dev.rate as f64).round() as usize {
+            r.hold(hold)
+        }
+        let ppo = PPO[s.idx("specPPO").min(5)];
+        if all || self.e.history.ppo != ppo {
+            self.e.history = History::new(self.dev.rate, ppo);
+            self.raster = Raster::default()
+        }
+    }
+    pub fn calibrate(&mut self, i: usize, v: f64) -> Result<()> {
+        ensure!(
+            !self.locked() && !self.demo(),
+            "Choose a hardware input first"
+        );
+        self.poll()?;
+        let reference = [Some(94.), Some(114.), Some(v), None, None][i];
+        let value = if let Some(n) = reference {
+            ensure!(
+                self.running && self.arrived.is_some_and(|t| t.elapsed().as_millis() < 250),
+                "Wait for continuous input"
+            );
+            self.e.calibrate(n, i == 2)?
+        } else {
+            v
+        };
+        ensure!(
+            i == 4 || (30.0..=210.).contains(&value),
+            "Check microphone gain"
+        );
+        self.e.offset = (i != 4).then_some(value);
+        self.profile = if i == 4 {
+            Value::Null
+        } else {
+            json!({"method":CAL[i],"utc":stamp(now()),"reference":reference,"offset":value})
+        };
+        if !self.volatile(&self.dev) {
+            let hash = identity(&self.dev, self.ch);
+            self.prefs.data[format!("offset/{hash}")] = json!(self.e.offset);
+            self.prefs.data[format!("profile/{hash}")] = self.profile.clone()
+        }
+        self.reset();
+        self.prefs.save()
+    }
+    pub fn start(&mut self) {
+        if self.running {
+            return;
+        }
+        self.selected = true;
+        self.reset();
+        self.running = true;
+        self.expected = 0;
+        self.arrived = None;
+        self.extra = 0.;
+        self.started = Instant::now();
+        self.origin = now();
+        self.opened = false;
+        if !self.demo() {
+            self.driver = Some(Input::open(self.dev.clone(), self.ch))
+        }
+    }
+    pub fn stop(&mut self) {
+        self.running = false;
+        self.pending = false;
+        self.driver = None;
+        if let Some(log) = self.log.take() {
+            self.finished = Some(log.path.clone());
+            if let Err(e) = log.finish() {
+                self.error = e.to_string()
+            }
+        }
+    }
+    pub fn record(&mut self) -> Result<()> {
+        ensure!(
+            !self.locked() && self.finished.is_none(),
+            "Finish the previous capture first"
+        );
+        if !self.running {
+            self.start()
+        }
+        if !self.demo() && self.arrived.is_none() {
+            self.pending = true;
+            return Ok(());
+        }
+        let limit = self.prefs.idx("alarm");
+        let d = &self.dev;
+        let meta = json!({"event":"","venue":"","operator":"","device":format!("{} / Ch {} / {} Hz",d.name,self.ch+1,d.rate),"channel":self.ch+1,"source":identity(d,self.ch),"cal":self.caltext(),"calibration":self.profile,"limit":(limit>0&&self.e.offset.is_some()).then_some(limit)});
+        self.record_start = now();
+        let log = Log::begin(&sessions(), meta, &self.e)?;
+        self.prefs.data["lastSession"] = json!(log.path);
+        self.log = Some(log);
+        self.prefs.save()
+    }
+    pub fn ingest(&mut self, p: Packet) -> Result<()> {
+        let rate = self.dev.rate;
+        let n = rate / 50;
+        let t = self.origin + p.seq as f64 * 0.02 + p.extra;
+        if p.bad || p.seq != self.expected + 1 {
+            let missed = (p.seq.saturating_sub(self.expected) as usize)
+                .saturating_sub(usize::from(!p.bad))
+                * n
+                + ((p.extra - self.extra).max(0.) * rate as f64).round() as usize;
+            self.e.gap(missed);
+            if let Some(log) = &mut self.log {
+                log.event(t - 0.001, "GAP · Input discontinuity")?
+            }
+        }
+        if p.seq <= self.expected {
+            return Ok(());
+        }
+        self.expected = p.seq;
+        self.extra = p.extra;
+        if p.bad {
+            return Ok(());
+        }
+        self.arrived = Some(Instant::now());
+        if self.pending {
+            self.pending = false;
+            self.record()?
+        }
+        let x: Vec<_> = p.samples.into_iter().map(f64::from).collect();
+        self.consume(t, &x)
+    }
+    fn consume(&mut self, t: f64, x: &[f64]) -> Result<()> {
+        if self.e.packet(x)? && t >= self.record_start {
+            if let Some(log) = &mut self.log {
+                if self.e.recovered {
+                    log.event(t - 0.001, "GAP · Overload recovery")?
+                }
+                log.add(t, &self.e)?
+            }
+        }
+        Ok(())
+    }
+    pub fn tick(&mut self) -> bool {
+        let mut draw = false;
+        for i in 0..2 {
+            if let Some(Ok(result)) = self.scans[i].as_ref().map(|r| r.try_recv()) {
+                self.scans[i] = None;
+                draw = true;
+                match result {
+                    Ok(v) => {
+                        self.ready[i] = true;
+                        self.devices.extend(v);
+                        self.devices.sort_by_key(|d| d.asio)
+                    }
+                    Err(e) => self.notices.push(format!("{e:#}")),
+                }
+                if !self.selected && !self.running {
+                    let saved = self.prefs.data["device"]
+                        .as_str()
+                        .or(self.prefs.data["asioDevice"].as_str())
+                        .unwrap_or("");
+                    let pick = self
+                        .devices
+                        .iter()
+                        .find(|d| d.supported() && d.name == saved)
+                        .or_else(|| {
+                            self.devices
+                                .iter()
+                                .find(|d| d.supported() && saved.is_empty() && !self.scanning())
+                        });
+                    if let Some(d) = pick
+                        .cloned()
+                        .or_else(|| (!self.scanning()).then(Device::demo))
+                    {
+                        if let Err(e) = self.choose(d, None) {
+                            self.error = e.to_string()
+                        }
+                    }
+                }
+            }
+        }
+        let before = self.e.elapsed;
+        if let Err(err) = self.poll() {
+            if let Some(log) = &mut self.log {
+                let _ = log.event(now(), &format!("GAP · {err}"));
+            }
+            self.stop();
+            self.error = format!("{err:#}");
+            draw = true
+        }
+        draw || before != self.e.elapsed || self.pending
+    }
+    fn poll(&mut self) -> Result<()> {
+        if !self.running {
+            return Ok(());
+        }
+        if self.demo() {
+            let n = (self.started.elapsed().as_secs_f64() * 50.) as u64;
+            while self.expected < n {
+                let x = synthetic(self.expected as usize * 960, &mut self.rng);
+                self.expected += 1;
+                self.consume(self.origin + self.expected as f64 * 0.02, &x)?
+            }
+        } else {
+            while let Ok(r) = self.driver.as_ref().unwrap().state.try_recv() {
+                r?;
+                self.opened = true;
+                self.started = Instant::now();
+                self.origin = now()
+            }
+            while let Ok(p) = self.driver.as_ref().unwrap().rx.try_recv() {
+                self.ingest(p)?
+            }
+            ensure!(
+                !self.opened || self.arrived.unwrap_or(self.started).elapsed().as_secs() < 2,
+                "No audio. Check input and restart."
+            )
+        }
+        Ok(())
+    }
+}
+pub fn synthetic(start: usize, rng: &mut u64) -> Vec<f64> {
+    let k = 32f64.ln() / 4.;
+    (start..start + 960)
+        .map(|i| {
+            let t = i as f64 / 48000.;
+            let u = t % 4.;
+            let taper = (u.min(4. - u) / 0.04).min(1.);
+            *rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let noise = ((*rng >> 32) as f64 / u32::MAX as f64 - 0.5) * 6.235e-5;
+            0.04 * (TAU * 125. * t).sin()
+                + 0.012 * (TAU * 1000. * t).sin()
+                + 0.08 * taper * (TAU * 250. * (k * u).exp_m1() / k).sin()
+                + noise
+        })
+        .collect()
+}

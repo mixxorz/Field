@@ -38,113 +38,17 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            name: windows
-            lock: win_amd64
-          - runner: macos-26
-            name: universal
-            lock: macosx_14_0_arm64
-    runs-on: ${{ matrix.runner }}
-    env:
-      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - if: runner.os == 'macOS'
-        run: |
-          xcodebuild -version
-          curl -fsSL https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg -o /tmp/python.pkg
-          echo "8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4  /tmp/python.pkg" | shasum -a 256 -c -
-          sudo installer -pkg /tmp/python.pkg -target /
-          /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 -m venv "$RUNNER_TEMP/field"
-          echo "$RUNNER_TEMP/field/bin" >> "$GITHUB_PATH"
-      - run: |
-          python -m pip install --only-binary=:all: --require-hashes -r locks/${{ matrix.lock }}.txt
-          python packaging_src/native.py build
-      - if: runner.os == 'Windows'
-        run: ./packaging_src/windows.ps1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Field-${{ matrix.name }}
-          path: |
-            out/Field-*.zip
-            out/Field-*.txt
-            out/Field-*.msi
-          if-no-files-found: error
-          retention-days: 7
-  verify-mac:
-    needs: build
-    if: always() && needs.build.result != 'skipped'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-26, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
-        with:
-          name: Field-universal
-          path: out
-      - run: |
-          ditto -x -k out/Field-universal.zip out
-          python3 packaging_src/native.py audit out/Field.app
-          app=out/Field.app/Contents
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = audio.field.analyzer
-          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Info.plist")" = 14.0
-          test "$(plutil -extract CFBundleIconName raw "$app/Info.plist")" = Field
-          test "$(plutil -extract CFBundleIconFile raw "$app/Info.plist")" = Field.icns
-          cmp icons/Field.icns "$app/Resources/Field.icns"
-          iconutil -c iconset "$app/Resources/Field.icns" -o "$RUNNER_TEMP/Field.iconset"
-          for size in 16x16 32x32 512x512@2x; do
-            test -s "$RUNNER_TEMP/Field.iconset/icon_$size.png"
-          done
-          xcrun assetutil --info "$app/Resources/Assets.car" > "$RUNNER_TEMP/catalog.json"
-          grep -i Field "$RUNNER_TEMP/catalog.json"
-          cmp out/Field-source.zip out/Field.app/Contents/Resources/compliance/Field-source.zip
-          for file in LICENSE NOTICE.md legal/*; do
-            cmp "$file" "out/Field.app/Contents/Resources/compliance/$file"
-          done
-          uname -m
-          QT_QPA_PLATFORM=offscreen out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater
-          test -s Field-live.png
-  sources:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - run: |
-          sha256sum -c upstream.sha256
-          python3 packaging_src/qt_sources.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: Field-sources
-          path: Field-Qt-source.zip
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      tag: ${{ needs.plan.outputs.tag }}
   publish:
-    needs: [plan, build, verify-mac, sources]
+    needs: [plan, build]
     if: >-
       github.repository == 'mixxorz/Field' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.publish_sha == github.sha)) &&
-      needs.sources.result == 'success' &&
-      needs.build.result == 'success' && needs.verify-mac.result == 'success'
+      needs.build.result == 'success'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -180,7 +84,7 @@ jobs:
             fi
             echo 'Unsigned Windows x64 MSI and ad hoc signed Universal 2 Mac app. Keep sessions outside the installation. No signing key for in-app installation.'
             echo 'Manual installation only. Windows x64 users should open Field-x64.msi. On Intel or Apple silicon Macs running macOS 14+, extract Field-universal.zip.'
-            echo "Field-source.zip includes complete Field and Open Sound Meter derivative source under GPLv3 or later. Field-Qt-source.zip contains matching Qt and PySide source. [Licenses and replacement instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/legal/README.md)."
+            echo "Field-source.zip includes complete Field and Open Sound Meter derivative source under GPLv3 or later. Field-Rust-source.zip contains locked Rust dependency sources. [Licenses and replacement instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/legal/README.md)."
             if [[ -n "$PREVIOUS" ]]; then
               git log --format='- %s (%h)' "$PREVIOUS..$GITHUB_SHA"
             fi
@@ -188,4 +92,4 @@ jobs:
           gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Field $TAG" --notes-file notes.md \
             packages/Field-universal/Field-universal.zip packages/Field-windows/Field-x64.msi \
-            packages/Field-sources/Field-Qt-source.zip packages/Field-universal/Field-source.zip "packages/Field-universal/Field-version-$VERSION.txt"
+            packages/Field-sources/Field-Rust-source.zip packages/Field-universal/Field-source.zip "packages/Field-universal/Field-version-$VERSION.txt"

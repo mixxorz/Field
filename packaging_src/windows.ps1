@@ -15,7 +15,7 @@ if ($LASTEXITCODE) {throw 'Desktop shortcut actions'}
 function Build-Msi($Ver,$File) {
     Write-Host "Building version $Ver"
     .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -d "Payload=$pwd\dist\Field" -o $File packaging_src/installer.wxs
-    if ($LASTEXITCODE -or (Get-Item $File).Length -lt 10MB) {throw "WiX build failed or empty installer"}
+    if ($LASTEXITCODE -or (Get-Item $File).Length -lt 2MB) {throw "WiX build failed or empty installer"}
 }
 function Confirm-Setup($process,$optIn) {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -115,9 +115,9 @@ if (Test-Path $asioLink) {throw "Legacy ASIO shortcut left behind"}
 $dll = "$path\_internal\_sounddevice_data\portaudio-binaries\libportaudio64bit-asio.dll"
 if ((Get-FileHash $dll).Hash -ne (Get-FileHash 'build/libportaudio64bit-asio.dll').Hash) {throw 'ASIO DLL mismatch'}
 Write-Host 'Verified single Field shortcut target and isolated ASIO host discovery'
-if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
+if ((Get-FileHash "$path\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
 foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
-    if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
+    if ((Get-FileHash "$path\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
 # Reject a downgrade and leave the working install untouched.
 $older = Start-Process msiexec.exe -ArgumentList "/i `"$pwd\prior.msi`" /qn /norestart /l*v installer-downgrade.log" -PassThru -Wait

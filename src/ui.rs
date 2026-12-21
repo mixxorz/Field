@@ -1,0 +1,880 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+mod controls;
+use crate::{
+    audio::Device,
+    chart::{COLORS, Draw},
+    dsp::*,
+    live::{CAL, Live},
+    report::*,
+    settings::Settings,
+};
+use anyhow::{Result, ensure};
+use gpui_kit::gpui::*;
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+type Rect = [f32; 4];
+type Pt = (f32, f32);
+fn inside([x, y, w, h]: Rect, p: Pt) -> bool {
+    (x..x + w).contains(&p.0) && (y..y + h).contains(&p.1)
+}
+fn bounds([x, y, w, h]: Rect) -> Bounds<Pixels> {
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+const BG: u32 = 0x090a0b;
+const PANEL: u32 = 0x101113;
+const SUB: u32 = 0x1d2024;
+const WHITE: u32 = 0xe4e1de;
+const MUTED: u32 = 0xadb1bb;
+const ORANGE: u32 = 0xff951b;
+const RED: u32 = 0xff5c5c;
+enum Paint {
+    Box(Rect, u32),
+    Text(Pt, f32, u32, String, bool, f32),
+    Line(Pt, Pt, u32),
+    Image(Rect, Arc<RenderImage>),
+}
+#[derive(Default)]
+struct Frame {
+    ops: Vec<Paint>,
+    hits: Vec<(Rect, String)>,
+    pointer: Pt,
+}
+impl Draw for Frame {
+    fn text(&mut self, x: f32, y: f32, size: f32, c: u32, s: &str) {
+        self.ops
+            .push(Paint::Text((x, y), size, c, s.into(), false, 0.))
+    }
+    fn line(&mut self, a: Pt, b: Pt, c: u32) {
+        self.ops.push(Paint::Line(a, b, c))
+    }
+}
+impl Frame {
+    fn rect(&mut self, r: Rect, c: u32) {
+        if r[2] > 0. && r[3] > 0. {
+            self.ops.push(Paint::Box(r, c))
+        }
+    }
+    fn hit(&mut self, r: Rect, id: &str) {
+        self.hits.push((r, id.into()))
+    }
+    fn center(&mut self, x: f32, y: f32, sz: f32, c: u32, s: &str) {
+        self.ops
+            .push(Paint::Text((x, y), sz, c, s.into(), false, 0.5))
+    }
+    fn btn(&mut self, x: f32, y: f32, w: f32, id: &str, s: &str) {
+        let r = [x, y, w, 26.];
+        let active = id == "start" || id == "save";
+        let hover = inside(r, self.pointer);
+        self.rect(
+            r,
+            if active {
+                ORANGE
+            } else if hover {
+                0x35383c
+            } else {
+                SUB
+            },
+        );
+        self.center(
+            x + w / 2.,
+            y + 5.,
+            12.,
+            if active {
+                BG
+            } else if id == "end" {
+                RED
+            } else {
+                WHITE
+            },
+            s,
+        );
+        self.hit(r, id)
+    }
+    fn paint(self, w: &mut Window, cx: &mut App) {
+        for op in self.ops {
+            match op {
+                Paint::Box(r, c) => w.paint_quad(fill(bounds(r), rgb(c))),
+                Paint::Image(r, image) => {
+                    let _ =
+                        w.paint_image(bounds(r), bounds(r), Corners::default(), image, 0, false);
+                }
+                Paint::Line(a, b, c) => {
+                    let mut path = PathBuilder::stroke(px(1.3));
+                    path.move_to(point(px(a.0), px(a.1)));
+                    path.line_to(point(px(b.0), px(b.1)));
+                    if let Ok(p) = path.build() {
+                        w.paint_path(p, rgb(c))
+                    }
+                }
+                Paint::Text((x, y), size, c, s, mono, align) => {
+                    let run = TextRun {
+                        len: s.len(),
+                        font: font(if mono { "Kode Mono" } else { ".SystemUIFont" }),
+                        color: rgb(c).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = w.text_system().shape_line(s.into(), px(size), &[run], None);
+                    let _ = line.paint(
+                        point(px(x) - line.width() * align, px(y)),
+                        px(size * 1.25),
+                        TextAlign::Left,
+                        None,
+                        w,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+}
+pub struct Ui {
+    updates: crate::update::Updates,
+    replace: bool,
+    arrow: String,
+    l: Live,
+    focus: FocusHandle,
+    mode: usize,
+    ptr: Pt,
+    hits: Vec<(Rect, String)>,
+    panel: String,
+    edit: Option<usize>,
+    fields: Vec<String>,
+    scroll: usize,
+    slot: usize,
+    choice: usize,
+    drag: String,
+    plot: Rect,
+    report: Option<Report>,
+    follow: bool,
+    reload: Instant,
+    quit: bool,
+    mark: Instant,
+    args: Vec<String>,
+    last_image: Option<Arc<RenderImage>>,
+}
+impl Ui {
+    pub fn new(w: &mut Window, cx: &mut Context<Self>, args: Vec<String>) -> Self {
+        let smoke = args.iter().any(|v| v == "--smoke");
+        let demo = smoke || args.iter().any(|v| v == "--demo");
+        let mode = if args.iter().any(|v| v == "--spectrogram") {
+            2
+        } else {
+            0
+        };
+        let mut error = String::new();
+        let p = Settings::load(smoke).unwrap_or_else(|e| {
+            error = format!("Settings read-only: {e}");
+            Settings::new(json!({}))
+        });
+        let mut l = Live::new(p, demo);
+        l.error = error;
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        cx.spawn(async move |me, cx| {
+            let mut wait = 10;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait))
+                    .await;
+                let Ok(ms) = me.update(cx, |s, cx| s.tick(cx)) else {
+                    break;
+                };
+                wait = ms;
+            }
+        })
+        .detach();
+        Self {
+            updates: crate::update::Updates::new(&l.prefs.data),
+            replace: false,
+            arrow: String::new(),
+            l,
+            focus,
+            mode,
+            ptr: (-1., -1.),
+            hits: vec![],
+            panel: String::new(),
+            edit: None,
+            fields: vec![],
+            scroll: 0,
+            slot: 0,
+            choice: 0,
+            drag: String::new(),
+            plot: [0.; 4],
+            report: None,
+            follow: false,
+            reload: Instant::now(),
+            quit: false,
+            mark: Instant::now(),
+            args,
+            last_image: None,
+        }
+    }
+    fn tick(&mut self, cx: &mut Context<Self>) -> u64 {
+        let refresh = self.l.tick() | self.housekeeping();
+        if refresh {
+            cx.notify()
+        }
+        if self.args.iter().any(|s| s == "--smoke") && self.mark.elapsed().as_secs() >= 5 {
+            let ok = self.l.e.ticks >= 10
+                && !self.l.e.rta.avg.is_empty()
+                && self.l.e.history.seq >= 101
+                && self.l.raster.image.is_some()
+                && (!self.args.iter().any(|s| s == "--require-driver") || self.l.ready[0])
+                && (!self.args.iter().any(|s| s == "--require-asio") || self.l.ready[1]);
+            if !ok {
+                eprintln!("Smoke failure {:?}", self.l.notices);
+                std::process::exit(1)
+            }
+            if self.args.iter().any(|s| s == "--require-updater") && crate::update::TAG.is_none() {
+                std::process::exit(1)
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                let path = if self.mode == 2 {
+                    "Field-spectrogram.png"
+                } else {
+                    "Field-live.png"
+                };
+                let window = cx.windows()[0];
+                window
+                    .update(cx, |_, w, _| {
+                        w.render_to_image().unwrap().save(path).unwrap()
+                    })
+                    .unwrap();
+                if self.mode == 2 {
+                    self.mode = 0;
+                    cx.notify();
+                    return 500;
+                }
+            }
+            println!("PASS Field GPUI, FFT, history, meters");
+            cx.quit()
+        }
+        if self.l.running {
+            8
+        } else if self.l.scanning() {
+            50
+        } else {
+            120
+        }
+    }
+    pub fn close(&mut self) -> bool {
+        if self.l.locked() {
+            self.panel = "close".into();
+            false
+        } else {
+            true
+        }
+    }
+    fn screen(&mut self, f: &mut Frame, w: f32, h: f32, dpr: f32) {
+        let l = &self.l;
+        let e = &l.e;
+        f.rect([0., 0., w, h], BG);
+        for (i, n) in [9., 18., 24., 16., 8.].iter().enumerate() {
+            f.rect([11. + i as f32 * 5., 18. - n / 2., 2., *n], ORANGE)
+        }
+        f.text(41., 7., 18., WHITE, "FIELD");
+        for (i, (s, x, b)) in [
+            ("Split", 96., 52.),
+            ("RTA", 148., 50.),
+            ("Spectrogram", 198., 102.),
+            ("Meters", 300., 64.),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let on = i == self.mode;
+            f.center(x + b / 2., 10., 12., if on { ORANGE } else { MUTED }, s);
+            f.hit([*x, 1., *b, 32.], &format!("mode{i}"));
+            if on {
+                f.rect([*x, 31., *b, 2.], ORANGE)
+            }
+        }
+        f.text(w - 375., 10., 12., MUTED, l.status());
+        if l.log.is_some() {
+            f.btn(w - 225., 5., 78., "note", "Add note");
+            f.btn(w - 141., 5., 86., "end", "■   End")
+        } else {
+            f.btn(
+                w - 225.,
+                5.,
+                78.,
+                "start",
+                if l.running { "Stop" } else { "Start" },
+            );
+            f.btn(
+                w - 141.,
+                5.,
+                86.,
+                "record",
+                if l.pending {
+                    "Opening…"
+                } else {
+                    "●   Record"
+                },
+            )
+        }
+        f.btn(w - 49., 5., 39., "menu", "•••");
+        f.rect([8., 37., w - 16., 37.], PANEL);
+        f.text(16., 47., 12., WHITE, "Input");
+        let dw = w - 695.;
+        let name = short(&l.dev.name, ((dw - 26.) / 7.) as usize);
+        f.btn(55., 42., dw, "device", &format!("{name}  ▾"));
+        f.btn(
+            61. + dw,
+            42.,
+            86.,
+            "channel",
+            &format!("Ch {}  ▾", l.ch + 1),
+        );
+        f.text(
+            154. + dw,
+            47.,
+            11.,
+            MUTED,
+            &format!("{} kHz", e.rate as f32 / 1000.),
+        );
+        f.btn(218. + dw, 42., 65., "refresh", "Refresh");
+        f.text(w - 398., 48., 11., ORANGE, &l.caltext());
+        f.btn(w - 226., 42., 84., "cal", "Calibrate");
+        f.btn(
+            w - 136.,
+            42.,
+            67.,
+            "layout",
+            &format!("{}-up ▾", e.slots.len()),
+        );
+        f.btn(w - 63., 42., 55., "reset", "Reset");
+        let count = e.slots.len();
+        let cols = if count == 4 { 2 } else { count.min(3) };
+        let rows = count.div_ceil(cols) as f32;
+        let compact = h < 670. && rows > 1. && self.mode != 3;
+        let mh = if self.mode == 3 {
+            (h - 104.) / rows
+        } else if compact {
+            58.
+        } else {
+            ((h - 395.) / rows).clamp(82., 140.)
+        };
+        let mw = (w - 12.) / cols as f32;
+        for (i, (s, m)) in e.slots.iter().zip(&e.meters).enumerate() {
+            let x = 8. + mw * (i % cols) as f32;
+            let y = 78. + mh * (i / cols) as f32;
+            let r = [x, y, mw - 4., mh - 5.];
+            f.rect(r, PANEL);
+            f.hit(r, &format!("meter{i}"));
+            let label = s.label();
+            f.text(x + 10., y + 6., 12., WHITE, &format!("{label}  ▾"));
+            f.hit(
+                [
+                    if compact { x + 8. } else { x + mw - 96. },
+                    y + if compact { 25. } else { 3. },
+                    89.,
+                    21.,
+                ],
+                &format!("max{i}"),
+            );
+            let max = m
+                .maximum
+                .map(|n| format!("Max {n:.1}"))
+                .unwrap_or("Max —".into());
+            f.text(
+                if compact { x + 10. } else { x + mw - 94. },
+                y + if compact { 27. } else { 6. },
+                11.,
+                MUTED,
+                &max,
+            );
+            let unit = s.units(e.offset.is_some());
+            let mut c = WHITE;
+            let mut detail = unit.to_owned();
+            let warm = s.1 == "Leq" && m.window.len() < s.2 * 600;
+            if warm {
+                detail += &format!("  ·  Filling {} / {} min", clock(m.window.len() / 10), s.2)
+            }
+            if s.dose() {
+                detail += if e.offset.is_none() {
+                    "   Calibrate"
+                } else {
+                    "   Estimate"
+                }
+            }
+            let thresholds = &l.prefs.data["levelColors"][format!("{i}/{unit}")];
+            if !warm && !s.dose() {
+                if let (Some(v), Some(a), Some(b)) =
+                    (m.display, thresholds[0].as_f64(), thresholds[1].as_f64())
+                {
+                    if v >= b {
+                        c = RED
+                    } else if v >= a {
+                        c = ORANGE
+                    }
+                }
+            }
+            let value = m
+                .display
+                .map(|v| {
+                    if !s.dose() && v - e.offset.unwrap_or(0.) <= -199. {
+                        "−∞".into()
+                    } else if s.dose() {
+                        format!("{v:.3}")
+                    } else {
+                        format!("{v:.1}")
+                    }
+                })
+                .unwrap_or("—".into());
+            let fs = if compact {
+                25.
+            } else {
+                ((mh - 52.) * 0.82)
+                    .clamp(23., 134.)
+                    .min(mw / if s.dose() { 6. } else { 4.7 })
+            };
+            let anchor = if compact {
+                x + mw - 16.
+            } else {
+                x + mw / 2. + fs * if s.dose() { 2.1 } else { 1.5 }
+            };
+            f.ops.push(Paint::Text(
+                (
+                    anchor,
+                    if compact {
+                        y + 1.
+                    } else {
+                        y + mh / 2. - fs * 0.67
+                    },
+                ),
+                fs,
+                c,
+                value,
+                true,
+                1.,
+            ));
+            f.center(
+                if compact { x + mw - 94. } else { x + mw / 2. },
+                y + mh - 27.,
+                if compact { 10. } else { 11. },
+                MUTED,
+                &detail,
+            );
+            let frac = m
+                .display
+                .map(|v| {
+                    if s.dose() {
+                        v / 100.
+                    } else {
+                        (v - e.offset.unwrap_or(0.) + 90.) / 90.
+                    }
+                })
+                .unwrap_or(0.)
+                .clamp(0., 1.) as f32;
+            f.rect([x + 9., y + mh - 11., mw - 22., 2.], 0x292a2d);
+            f.rect([x + 9., y + mh - 11., (mw - 22.) * frac, 2.], COLORS[i])
+        }
+        let top = 78. + mh * rows;
+        let height = (h - top - 24.) / if self.mode == 0 { 2. } else { 1. };
+        let status = if l.demo() {
+            "Synthetic input   ·   125 Hz + 1 kHz    ·    250 Hz – 8 kHz sweep"
+        } else if e.elapsed < e.gap_until {
+            "Input gap   ·   Measurements restarted"
+        } else {
+            "Field"
+        };
+        f.text(9., h - 20., 11., MUTED, status);
+        f.text(w - 77., h - 20., 12., WHITE, &clock(e.elapsed / e.rate));
+        if e.clipped {
+            f.text(w - 199., h - 20., 12., RED, "Clip · Clear");
+            f.hit([w - 203., h - 23., 100., 22.], "clip")
+        }
+        if let Some(log) = &l.log {
+            f.text(
+                w * 0.46,
+                h - 20.,
+                11.,
+                RED,
+                &if log.alarm.is_empty() {
+                    "Recording".into()
+                } else {
+                    format!("Alarm {:?}", log.alarm)
+                },
+            )
+        }
+        if self.mode < 2 {
+            self.rta(f, w, top, height)
+        }
+        if self.mode == 0 || self.mode == 2 {
+            self.spec(
+                f,
+                w,
+                if self.mode == 0 { top + height } else { top },
+                height,
+                dpr,
+            )
+        }
+        self.overlay(f, w, h);
+    }
+}
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() > n {
+        format!(
+            "{}…",
+            s.chars().take(n.saturating_sub(1)).collect::<String>()
+        )
+    } else {
+        s.into()
+    }
+}
+fn clock(t: usize) -> String {
+    format!("{:02}:{:02}", t / 60, t % 60)
+}
+fn pt(p: Point<Pixels>) -> Pt {
+    (p.x.into(), p.y.into())
+}
+impl Render for Ui {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = w.viewport_size();
+        let mut f = Frame {
+            pointer: self.ptr,
+            ..Default::default()
+        };
+        self.screen(
+            &mut f,
+            size.width.into(),
+            size.height.into(),
+            w.scale_factor(),
+        );
+        self.hits = std::mem::take(&mut f.hits);
+        if let Some(prev) = self.last_image.take() {
+            if !self
+                .l
+                .raster
+                .image
+                .as_ref()
+                .is_some_and(|a| Arc::ptr_eq(a, &prev))
+            {
+                let _ = w.drop_image(prev);
+            }
+        }
+        self.last_image = self.l.raster.image.clone();
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    s.ptr = pt(e.position);
+                    s.arrow.clear();
+                    if let Some((_, id)) = s.hits.iter().rev().find(|v| inside(v.0, s.ptr)).cloned()
+                    {
+                        if e.click_count == 2 && matches!(id.as_str(), "Floor" | "Ceiling") {
+                            s.show("graph");
+                            s.edit = Some(if id == "Floor" { 3 } else { 4 });
+                            s.replace = true;
+                        } else if let Err(err) = s.action(&id, w, cx) {
+                            s.l.error = err.to_string()
+                        }
+                    }
+                    cx.notify()
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                s.ptr = pt(e.position);
+                s.dragging();
+                cx.notify()
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    if !s.drag.is_empty() {
+                        s.drag.clear();
+                        if let Err(e) = s.l.prefs.save() {
+                            s.l.error = e.to_string()
+                        }
+                        cx.notify()
+                    }
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
+                s.scroll = s
+                    .scroll
+                    .saturating_add_signed(if e.delta.pixel_delta(px(20.)).y > px(0.) {
+                        -3
+                    } else {
+                        3
+                    })
+                    .min(s.max_scroll());
+                cx.notify()
+            }))
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if let Err(err) = s.key(e, w, cx) {
+                    s.l.error = err.to_string()
+                }
+                cx.notify()
+            }))
+            .child(canvas(|_, _, _| (), move |_, _, w, cx| f.paint(w, cx)).size_full())
+    }
+}
+fn freq(v: f64) -> String {
+    if v >= 1000. {
+        format!("{}k", (v / 10.).round() / 100.)
+    } else {
+        format!("{}", (v * 10.).round() / 10.)
+    }
+}
+fn axes(f: &mut Frame, [x, y, w, h]: Rect, axis: &str, top: f64) {
+    let ticks = match axis {
+        "Linear" => (0..=10).map(|i| (i as f64 * 2000.).max(20.)).collect(),
+        "Third octave" => (-16..14)
+            .map(|i| 1000. * 2f64.powf(i as f64 / 3.))
+            .collect(),
+        _ => vec![
+            20., 31.5, 50., 80., 125., 200., 315., 500., 800., 1000., 1250., 2000., 3150., 5000.,
+            8000., 12500., 20000.,
+        ],
+    };
+    let mut last = -50.;
+    for t in ticks {
+        if t > top {
+            continue;
+        }
+        let p = x + w * scale(t, top, axis);
+        f.rect([p, y, 1., h], 0x242528);
+        if p - last >= 38. {
+            f.center(p, y + h + 4., 10., MUTED, &freq(t));
+            last = p
+        }
+    }
+    f.center(x - 31., y + h + 4., 10., MUTED, "Hz");
+}
+fn scale(v: f64, top: f64, axis: &str) -> f32 {
+    (if axis == "Linear" {
+        (v - 20.) / (top - 20.)
+    } else {
+        (v / 20.).ln() / (top / 20.).ln()
+    }) as f32
+}
+fn badge(f: &mut Frame, r: Rect, unit: &str, read: String) {
+    let [x, y, w, _] = r;
+    let b = if unit == "dBFS" { 39. } else { 51. };
+    f.rect([x + 6., y + 6., b, 18.], PANEL);
+    f.center(x + 6. + b / 2., y + 8., 10., WHITE, unit);
+    if !read.is_empty() {
+        let b = read.len() as f32 * 6.6 + 18.;
+        f.rect([x + w - b - 6., y + 6., b, 20.], PANEL);
+        f.center(x + w - b / 2. - 6., y + 8., 12., WHITE, &read)
+    }
+}
+impl Ui {
+    fn rta(&self, f: &mut Frame, w: f32, t: f32, height: f32) {
+        let e = &self.l.e;
+        let r = &e.rta;
+        let p = &self.l.prefs;
+        let opts = &p.data["plot"];
+        let axis = opts["Axis"].as_str().unwrap();
+        f.rect([8., t, w - 16., height - 5.], PANEL);
+        f.text(18., t + 13., 13., WHITE, "RTA");
+        let n = PPO[p.idx("band").min(5)];
+        f.btn(
+            61.,
+            t + 8.,
+            88.,
+            "band",
+            &format!(
+                "{} oct ▾",
+                if n == 1 { "1".into() } else { format!("1/{n}") }
+            ),
+        );
+        f.text(159., t + 14., 11., MUTED, "Average");
+        f.btn(
+            215.,
+            t + 8.,
+            74.,
+            "avg",
+            &format!("{}  ▾", ["Fast", "Slow", "None"][p.idx("avg").min(2)]),
+        );
+        f.btn(w - 143., t + 8., 126., "graph", "Graph settings");
+        let rect = [62., t + 44., w - 91., height - 72.];
+        let [x, y, b, h] = rect;
+        let top = 20000f64.min(e.rate as f64 / 2.);
+        axes(f, rect, axis, top);
+        let (hi, lo, cal) = p.bounds(e.offset);
+        let offset = if cal { e.offset.unwrap() } else { 0. };
+        let unit = if cal { "dB SPL" } else { "dBFS" };
+        let py = |v: f64| y + h * ((hi - v) / (hi - lo)).clamp(0., 1.) as f32;
+        let step = [
+            0.1, 0.2, 0.5, 1., 2., 5., 10., 15., 20., 30., 50., 100., 200.,
+        ]
+        .into_iter()
+        .find(|s| h as f64 * s / (hi - lo) >= 18.)
+        .unwrap_or(250.);
+        let mut level = (hi / step).floor() * step;
+        while level + 0.0001 >= lo {
+            let j = py(level);
+            f.rect([x, j, b, 1.], 0x292a2c);
+            f.center(
+                33.,
+                j - 6.,
+                10.,
+                MUTED,
+                &format!("{}", (level * 100.).round() / 100.),
+            );
+            level -= step
+        }
+        let px = |i: usize| x + b * scale(r.centers[i], top, axis);
+        let mut read = String::new();
+        let mut nearest = f32::MAX;
+        for (i, &v) in r.avg.iter().enumerate() {
+            let j = py(db(v) + offset);
+            let a = if i == 0 { x } else { (px(i - 1) + px(i)) / 2. };
+            let z = if i + 1 == r.avg.len() {
+                x + b
+            } else {
+                (px(i + 1) + px(i)) / 2.
+            };
+            if opts["Style"] == "Bars" {
+                f.rect([a, j, (z - a - 1.).max(1.), y + h - j], ORANGE)
+            } else if i > 0 {
+                f.line(
+                    (px(i - 1), py(db(r.avg[i - 1]) + offset)),
+                    (px(i), j),
+                    ORANGE,
+                )
+            }
+            if let Some(&peak) = r.peaks.get(i) {
+                let v = db(peak) + offset;
+                if v >= lo && v <= hi {
+                    f.rect([a, py(v), (z - a).max(1.), 1.6], 0x95dbef)
+                }
+            }
+            let d = (px(i) - self.ptr.0).abs();
+            if inside(rect, self.ptr) && d < nearest {
+                nearest = d;
+                read = format!("{:.1} Hz   {:.1} {unit}", r.centers[i], db(v) + offset)
+            }
+        }
+        if inside(rect, self.ptr) {
+            f.rect([self.ptr.0, y, 1., h], MUTED)
+        }
+        badge(f, rect, unit, read)
+    }
+    fn spec(&mut self, f: &mut Frame, w: f32, t: f32, height: f32, dpr: f32) {
+        let s = &mut self.l.raster;
+        let hist = &self.l.e.history;
+        let p = &self.l.prefs.data["plot"];
+        let seconds = p["History s"].as_u64().unwrap() as usize;
+        let lo = p["Floor"].as_i64().unwrap() as i32;
+        let hi = p["Ceiling"].as_i64().unwrap() as i32;
+        let paused = s.frozen.is_some();
+        let back = s.back;
+        f.rect([8., t, w - 16., height - 5.], PANEL);
+        f.text(18., t + 13., 13., WHITE, "Spectrogram");
+        f.btn(
+            115.,
+            t + 8.,
+            110.,
+            "ppo",
+            &format!("{} pts/oct ▾", hist.ppo),
+        );
+        f.btn(
+            232.,
+            t + 8.,
+            76.,
+            "pause",
+            if paused { "Resume" } else { "Pause" },
+        );
+        if self.mode == 2 {
+            f.btn(317., t + 8., 120., "graph", "Graph settings")
+        }
+        let track = [w - 340., t + 8., 217., 26.];
+        f.text(w - 391., t + 14., 11., MUTED, "History");
+        f.rect([track[0], t + 20., 217., 2.], 0x48494e);
+        let max = hist.rows.len().saturating_sub(1).max(1);
+        f.rect(
+            [
+                track[0] + 217. * (1. - back as f32 / max as f32) - 3.,
+                t + 16.,
+                7.,
+                10.,
+            ],
+            WHITE,
+        );
+        if !paused {
+            f.hit(track, "seek")
+        }
+        f.btn(
+            w - 112.,
+            t + 8.,
+            94.,
+            "latest",
+            &if back > 0 {
+                format!("−{:.2} s", back as f64 * 0.04)
+            } else {
+                "Latest".into()
+            },
+        );
+        let rect = [62., t + 44., w - 91., height - 72.];
+        self.plot = rect;
+        let [x, y, b, h] = rect;
+        let top = 20000f64.min(hist.rate as f64 / 2.);
+        let n = (h / 30.).floor().clamp(2., 5.) as usize;
+        let _ = s.update(
+            hist,
+            (b * dpr).round() as usize,
+            (h * dpr).round() as usize,
+            seconds,
+            lo,
+            hi,
+        );
+        f.rect(rect, 0x030404);
+        if let Some(img) = &s.image {
+            f.ops.push(Paint::Image(rect, img.clone()))
+        }
+        axes(f, rect, "Log", top);
+        for i in 0..=n {
+            let j = y + h * (1. - i as f32 / n as f32);
+            let dt = seconds as f32 * i as f32 / n as f32;
+            f.center(
+                31.,
+                j - 6.,
+                10.,
+                if i == 0 { ORANGE } else { MUTED },
+                &format!("{} s", (-dt * 100.).round() / 100. + 0.),
+            )
+        }
+        let mut read = String::new();
+        if inside(rect, self.ptr) && self.ptr.0 > x + 17. {
+            let (u, v) = self.ptr;
+            f.rect([u, y, 1., h], MUTED);
+            f.rect([x, v, b, 1.], MUTED);
+            if let Some((hz, age, db)) = s.sample(hist, ((u - x) / b) as f64, ((v - y) / h) as f64)
+            {
+                read = format!("{hz:.1} Hz   −{age:.2} s   {db:.1} dBFS")
+            }
+        }
+        badge(f, rect, "dBFS", read);
+        for (name, v) in [("Floor", lo), ("Ceiling", hi)] {
+            let cy = y
+                + 29.
+                + (10 - v) as f32 / 160. * (h - 39.).max(12.)
+                + if name == "Floor" { 5. } else { -5. };
+            let a = (x + 3., cy);
+            let u = (x + 12., cy - 5.);
+            let z = (x + 12., cy + 5.);
+            f.line(a, u, WHITE);
+            f.line(u, z, WHITE);
+            f.line(z, a, WHITE);
+            let r = [x - 5., cy - 8., 23., 16.];
+            f.hit(r, name);
+            if self.drag == name || self.arrow == name || inside(r, self.ptr) {
+                f.rect([x + 20., cy - 9., 139., 19.], PANEL);
+                f.text(x + 25., cy - 7., 11., WHITE, &format!("{name}  {v} dBFS"))
+            }
+        }
+    }
+}

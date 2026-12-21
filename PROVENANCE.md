@@ -1,6 +1,6 @@
-# Source audit for Field 0.7
+# Source audit for Field 0.8
 
-Upstream is [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322f5e8849e1ba39e1d3993187a7cc75c) at commit 1e08de2322f5e8849e1ba39e1d3993187a7cc75c, obtained by shallow Git clone. The original C++17 application uses Qt/QML. Field is a derivative DSP port with an independent Python/PySide6 interface. No upstream Qt executable or QML runs inside Field.
+Upstream is [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322f5e8849e1ba39e1d3993187a7cc75c) at commit 1e08de2322f5e8849e1ba39e1d3993187a7cc75c, obtained by shallow Git clone. The original C++17 application uses Qt/QML. Field is a derivative DSP port with an independent Rust/GPUI interface. No upstream Qt executable or QML runs inside Field.
 
 | Unchanged upstream path | Field path and role |
 |---|---|
@@ -11,7 +11,11 @@ Upstream is [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322
 
 The six upstream math files and license were compared byte-for-byte against the clean pinned checkout. SHA-256 digests are in upstream.sha256. No Qt-specific dependencies from adjacent headers are required to compile the extracted method. This subset is not intended to build the upstream application.
 
-## Direct runtime connection
+## Native source map
+
+The Rust port is based on Field 78ceb1138e03ff9e1efd210bd57c6b6b5762cddf. src/dsp.rs implements the OSM filter cascade, Leq, squared-level integration and frequency grouping. generate_osm.py now produces src/sections.json, compiled into the binary. src/raster.rs implements the Field-native color scale and physical-pixel mapping. The history now retains 7,501 measured rows over 300 seconds. References below to Python files and the earlier 80 ms version describe historical changes, not runtime dependencies.
+
+## Historical runtime connection
 
 0.1 implemented the weighting equations in Python. In 0.2 generate_osm.py extracts the constants, nested WeghtingFilter declaration, constructor and complete calculate() method from the pinned files. It compiles them with a small C++17 adapter providing double-precision arrays in place of OSM's float BiQuad storage. The resulting 28 sections in osm_sections.py are the sole source of filter coefficients for the seven supported rates. engine.py uses OSM's section order for A and C, normalizes gain at 1 kHz, and executes the filters using SciPy. Z bypasses filtering. The maximum absolute change in normalized A coefficients versus the Python port was 8.89 × 10⁻¹⁶ or less. This comparison addresses coefficient generation, not acoustic certification.
 

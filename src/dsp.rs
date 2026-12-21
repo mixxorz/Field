@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Port of Open Sound Meter weighting.cpp, leq.cpp and meter.cpp,
+// Copyright (C) 2022 Pavel Smokotnin. Field modifications 2026.
+use anyhow::{Result, ensure};
+use rustfft::{Fft, FftPlanner, num_complex::Complex64 as C};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    f64::consts::TAU,
+    sync::Arc,
+};
+pub const N: usize = 16384;
+pub const RATES: [usize; 7] = [32000, 44100, 48000, 88200, 96000, 176400, 192000];
+pub const PPO: [usize; 6] = [48, 24, 12, 6, 3, 1];
+pub const MODES: [&str; 6] = ["Slow", "Fast", "Peak", "Leq", "NIOSH", "OSHA PEL"];
+pub const CURVES: [&str; 3] = ["A", "C", "Z"];
+pub const HOLDS: [f64; 6] = [0.5, 1., 2., 3., 5., 10.];
+pub fn db(p: f64) -> f64 {
+    10. * p.max(1e-20).log10()
+}
+#[derive(Clone, Deserialize, Serialize, PartialEq, Debug)]
+pub struct Slot(pub String, pub String, pub usize);
+impl Slot {
+    pub fn label(&self) -> String {
+        match self.1.as_str() {
+            "Leq" => format!("L{}eq {} min", self.0, self.2),
+            "NIOSH" | "OSHA PEL" => format!("{} · A Slow", self.1),
+            _ => format!("{} · {}", self.0, self.1),
+        }
+    }
+    pub fn dose(&self) -> bool {
+        matches!(self.1.as_str(), "NIOSH" | "OSHA PEL")
+    }
+    pub fn units(&self, cal: bool) -> &'static str {
+        if self.dose() {
+            "%"
+        } else if cal {
+            "dB SPL"
+        } else {
+            "dBFS"
+        }
+    }
+}
+pub fn defaults() -> Vec<Slot> {
+    [
+        ("A", "Slow", 15),
+        ("A", "Leq", 15),
+        ("A", "Leq", 60),
+        ("C", "Fast", 15),
+        ("C", "Peak", 15),
+        ("Z", "Slow", 15),
+    ]
+    .into_iter()
+    .map(|(c, m, n)| Slot(c.into(), m.into(), n))
+    .collect()
+}
+#[derive(Default)]
+pub struct Meter {
+    pub value: Option<f64>,
+    pub display: Option<f64>,
+    pub maximum: Option<f64>,
+    pub window: VecDeque<f64>,
+    sum: f64,
+}
+impl Meter {
+    pub fn observe(&mut self, v: f64) {
+        self.display = Some(v);
+        self.maximum = Some(self.maximum.unwrap_or(v).max(v))
+    }
+    pub fn commit(&mut self, s: &Slot, p: f64, level: f64, offset: Option<f64>, over: bool) {
+        let v = if s.dose() {
+            if over || offset.is_none() {
+                return;
+            }
+            let (limit, ref_db, step) = if s.1 == "NIOSH" {
+                (80., 85., 3.)
+            } else {
+                (90., 90., 5.)
+            };
+            self.value.unwrap_or(0.)
+                + if level >= limit {
+                    100. / 288000. * 2f64.powf((level - ref_db) / step)
+                } else {
+                    0.
+                }
+        } else if s.1 == "Leq" {
+            if self.window.len() == s.2 * 600 {
+                self.sum -= self.window.pop_front().unwrap()
+            }
+            self.window.push_back(p);
+            self.sum += p;
+            if self.sum < 1e-12 {
+                self.sum = self.window.iter().sum()
+            }
+            db(self.sum / self.window.len() as f64) + offset.unwrap_or(0.)
+        } else {
+            level
+        };
+        self.value = Some(v);
+        self.observe(v)
+    }
+}
+#[derive(Clone, Default)]
+struct Section {
+    c: [f64; 6],
+    x: f64,
+    y: f64,
+}
+impl Section {
+    fn step(&mut self, v: f64) -> f64 {
+        let [b0, b1, b2, _, a1, a2] = self.c;
+        let out = b0 * v + self.x;
+        self.x = b1 * v - a1 * out + self.y;
+        self.y = b2 * v - a2 * out;
+        out
+    }
+}
+#[derive(Clone, Default)]
+struct Detector {
+    filter: Vec<Section>,
+    slow: f64,
+    fast: f64,
+    peak: f64,
+    sum: f64,
+}
+impl Detector {
+    fn new(rate: usize, count: usize) -> Self {
+        let all: HashMap<usize, Vec<[f64; 6]>> =
+            serde_json::from_str(include_str!("sections.json")).unwrap();
+        let mut coeff = all[&rate][..count].to_vec();
+        let z = C::from_polar(1., -TAU * 1000. / rate as f64);
+        let gain = coeff
+            .iter()
+            .map(|[a, b, c, _, d, e]| ((*a + z * b + z * z * c) / (1. + z * d + z * z * e)).norm())
+            .product::<f64>();
+        for v in &mut coeff[0][..3] {
+            *v /= gain
+        }
+        Self {
+            filter: coeff
+                .into_iter()
+                .map(|c| Section {
+                    c,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+    fn process(&mut self, block: &[f64], d: [f64; 2]) {
+        for &x in block {
+            let mut y = x;
+            for f in &mut self.filter {
+                y = f.step(y)
+            }
+            let p = y * y;
+            self.sum += p;
+            self.peak = self.peak.max(p);
+            self.slow += d[0] * (p - self.slow);
+            self.fast += d[1] * (p - self.fast)
+        }
+    }
+    fn level(&self, m: &str) -> f64 {
+        db(match m {
+            "Fast" => self.fast,
+            "Peak" => self.peak,
+            _ => self.slow,
+        })
+    }
+}
+struct Fourier {
+    plan: Arc<dyn Fft<f64>>,
+    hann: Vec<f64>,
+    data: Vec<C>,
+    scratch: Vec<C>,
+    power: Vec<f64>,
+    spec_norm: f64,
+    rta_norm: f64,
+}
+impl Fourier {
+    fn new() -> Self {
+        let plan = FftPlanner::new().plan_fft_forward(N);
+        let hann: Vec<_> = (0..N)
+            .map(|i| 0.5 - 0.5 * (TAU * i as f64 / (N - 1) as f64).cos())
+            .collect();
+        Self {
+            scratch: vec![C::default(); plan.get_inplace_scratch_len()],
+            plan,
+            spec_norm: 1. / hann.iter().sum::<f64>().powi(2),
+            rta_norm: 2. / (N as f64 * hann.iter().map(|x| x * x).sum::<f64>()),
+            hann,
+            data: vec![C::default(); N],
+            power: vec![0.; N / 2 + 1],
+        }
+    }
+    fn transform(&mut self, block: &[f64], spec: bool) -> &[f64] {
+        for ((o, x), h) in self.data.iter_mut().zip(block).zip(&self.hann) {
+            *o = C::new(x * h, 0.)
+        }
+        self.plan
+            .process_with_scratch(&mut self.data, &mut self.scratch);
+        let norm = if spec { self.spec_norm } else { self.rta_norm };
+        for (p, c) in self.power.iter_mut().zip(&self.data) {
+            *p = c.norm_sqr() * norm
+        }
+        &self.power
+    }
+}
+pub struct Rta {
+    pub centers: Vec<f64>,
+    pub avg: Vec<f64>,
+    pub peaks: Vec<f64>,
+    remain: Vec<usize>,
+    bounds: Vec<f64>,
+    pub tau: f64,
+    pub hold: usize,
+    buf: Vec<f64>,
+    rate: usize,
+}
+impl Rta {
+    fn new(rate: usize) -> Self {
+        let mut r = Self {
+            centers: vec![],
+            avg: vec![],
+            peaks: vec![],
+            remain: vec![],
+            bounds: vec![],
+            tau: 0.125,
+            hold: 0,
+            buf: vec![],
+            rate,
+        };
+        r.band(24);
+        r
+    }
+    pub fn band(&mut self, b: usize) {
+        let b = b as f64;
+        let top = (self.rate as f64 / 2.).min(20000.);
+        self.centers = ((0.02f64.log2() * b).ceil() as i32
+            ..=((top / 1000.).log2() * b).floor() as i32)
+            .map(|i| 1000. * 2f64.powf(i as f64 / b))
+            .collect();
+        self.bounds = self
+            .centers
+            .iter()
+            .copied()
+            .chain([self.centers.last().unwrap() * 2f64.powf(1. / b)])
+            .map(|f| f * 2f64.powf(-0.5 / b) * N as f64 / self.rate as f64 + 0.5)
+            .collect();
+        self.avg.clear();
+        self.peaks.clear()
+    }
+    pub fn hold(&mut self, secs: f64) {
+        self.hold = (secs * self.rate as f64).round() as usize;
+        self.peaks.clear()
+    }
+    fn feed(&mut self, x: &[f64], fft: &mut Fourier) {
+        self.buf.extend_from_slice(x);
+        if self.buf.len() < N {
+            return;
+        }
+        self.buf.drain(..self.buf.len() - N);
+        fft.transform(&self.buf, false);
+        let mut acc = 0.;
+        for v in &mut fft.power {
+            acc += *v;
+            *v = acc
+        }
+        let at = |x: f64| {
+            let i = x as usize;
+            let a = if i == 0 {
+                0.
+            } else {
+                fft.power[(i - 1).min(N / 2)]
+            };
+            a + (fft.power[i.min(N / 2)] - a) * x.fract()
+        };
+        let first = self.avg.is_empty();
+        let k = if first || self.tau == 0. {
+            0.
+        } else {
+            (-(x.len() as f64) / (self.rate as f64 * self.tau)).exp()
+        };
+        self.avg.resize(self.centers.len(), 0.);
+        if self.hold > 0 && self.peaks.is_empty() {
+            self.peaks = vec![0.; self.centers.len()];
+            self.remain = vec![0; self.peaks.len()]
+        }
+        for (i, e) in self.bounds.windows(2).enumerate() {
+            let p = (at(e[1]) - at(e[0])).max(0.);
+            self.avg[i] = k * self.avg[i] + (1. - k) * p;
+            if self.hold > 0 {
+                let decay = x.len().saturating_sub(self.remain[i]);
+                self.peaks[i] *= 10f64.powf(-2. * decay as f64 / self.rate as f64);
+                if p >= self.peaks[i] {
+                    self.peaks[i] = p;
+                    self.remain[i] = self.hold
+                } else {
+                    self.remain[i] = self.remain[i].saturating_sub(x.len())
+                }
+            }
+        }
+    }
+    fn reset(&mut self) {
+        self.avg.clear();
+        self.peaks.clear();
+        self.buf.clear()
+    }
+}
+// OSM FrequencyBasedSeriesHelper::iterate uses f32 edges, skipping empty bands.
+pub struct History {
+    pub rate: usize,
+    pub ppo: usize,
+    pub centers: Vec<f64>,
+    weights: Vec<(usize, Vec<f64>)>,
+    pub rows: VecDeque<Arc<[f32]>>,
+    pub seq: usize,
+    pending: Vec<f64>,
+}
+impl History {
+    pub fn new(rate: usize, ppo: usize) -> Self {
+        let mut centers = vec![];
+        let mut weights = vec![];
+        let hz = rate as f64 / N as f64;
+        let factor = 2f32.powf(1. / ppo as f32);
+        let mut last = 24000f32 / 2048.;
+        let mut edge = last * factor;
+        let mut first = (last as f64 / hz).ceil() as usize;
+        let sigma = 0.5625 / ppo as f64;
+        let spread = 2f64.powf(8. * sigma);
+        while first < N / 2 {
+            while (edge as f64) < first as f64 * hz {
+                edge *= factor
+            }
+            let center = ((last + edge) / 2.) as f64;
+            centers.push(center);
+            let start = ((center / spread / hz).ceil() as usize)
+                .saturating_sub(1)
+                .clamp(1, N / 2 - 1);
+            let end = ((center * spread / hz).ceil() as usize + 1).min(N / 2);
+            let mut logs: Vec<_> = (start..end)
+                .map(|i| -0.5 * ((i as f64 * hz / center).log2() / sigma).powi(2))
+                .collect();
+            let max = logs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            for l in &mut logs {
+                *l = (*l - max).exp()
+            }
+            let total = logs.iter().sum::<f64>();
+            for l in &mut logs {
+                *l /= total
+            }
+            weights.push((start, logs));
+            first = (edge as f64 / hz).floor() as usize + 1;
+            last = edge;
+            edge *= factor;
+        }
+        Self {
+            rate,
+            ppo,
+            centers,
+            weights,
+            seq: 0,
+            rows: VecDeque::new(),
+            pending: vec![],
+        }
+    }
+    fn push(&mut self, row: Arc<[f32]>) {
+        if self.rows.len() == 7501 {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(row);
+        self.seq += 1
+    }
+    fn gap(&mut self, n: usize) {
+        let total = n + self.pending.len();
+        let hop = self.rate / 25;
+        let blanks = if total >= N { 1 + (total - N) / hop } else { 0 };
+        self.seq += blanks.saturating_sub(7501);
+        for _ in 0..blanks.min(7501) {
+            self.push(Arc::from([]))
+        }
+        self.pending = vec![f64::NAN; total - blanks * hop];
+    }
+    fn feed(&mut self, x: &[f64], fft: &mut Fourier) {
+        self.pending.extend_from_slice(x);
+        while self.pending.len() >= N {
+            if self.pending[0].is_nan() {
+                self.push(Arc::from([]))
+            } else {
+                let p = fft.transform(&self.pending[..N], true);
+                self.push(
+                    self.weights
+                        .iter()
+                        .map(|(i, w)| {
+                            let mean = w.iter().zip(&p[*i..]).map(|(a, b)| a * b).sum::<f64>();
+                            db(mean.max(1e-16)) as f32
+                        })
+                        .collect(),
+                )
+            }
+            self.pending.drain(..self.rate / 25);
+        }
+    }
+}
+pub struct Engine {
+    pub rate: usize,
+    pub slots: Vec<Slot>,
+    pub meters: Vec<Meter>,
+    pub offset: Option<f64>,
+    pub rta: Rta,
+    pub history: History,
+    pub ticks: usize,
+    pub elapsed: usize,
+    pub clipped: bool,
+    pub over: bool,
+    pub gap_until: usize,
+    pub recovered: bool,
+    det: [Detector; 3],
+    fft: Fourier,
+    alpha: [f64; 2],
+    pending: Vec<f64>,
+    cal: VecDeque<[f64; 2]>,
+    dirty: bool,
+}
+impl Engine {
+    pub fn new(rate: usize, slots: Vec<Slot>, offset: Option<f64>) -> Self {
+        assert!(RATES.contains(&rate));
+        let det = [
+            Detector::new(rate, 4),
+            Detector::new(rate, 2),
+            Detector::default(),
+        ];
+        Self {
+            rate,
+            meters: slots.iter().map(|_| Meter::default()).collect(),
+            slots,
+            offset,
+            rta: Rta::new(rate),
+            history: History::new(rate, 48),
+            ticks: 0,
+            elapsed: 0,
+            clipped: false,
+            over: false,
+            gap_until: 0,
+            recovered: false,
+            det,
+            fft: Fourier::new(),
+            alpha: [1., 0.125].map(|t| 1. - (-1. / (t * rate as f64)).exp()),
+            pending: vec![],
+            cal: VecDeque::new(),
+            dirty: false,
+        }
+    }
+    fn reprime(&mut self) {
+        for d in &mut self.det {
+            d.peak = 0.;
+            d.sum = 0.;
+            d.slow = 0.;
+            d.fast = 0.;
+            for s in &mut d.filter {
+                s.x = 0.;
+                s.y = 0.
+            }
+        }
+        self.meters.fill_with(Meter::default);
+        self.ticks = 0;
+        self.cal.clear();
+        self.over = false;
+        self.rta.reset()
+    }
+    pub fn gap(&mut self, n: usize) {
+        self.history
+            .gap(n + if self.over { self.pending.len() } else { 0 });
+        self.pending.clear();
+        self.dirty = false;
+        self.elapsed += n;
+        self.gap_until = self.elapsed + 10 * self.rate;
+        self.reprime()
+    }
+    pub fn levels(&self) -> [f64; 2] {
+        [db(self.det[2].slow), db(self.det[0].slow)]
+    }
+    pub fn spread(&self, i: usize) -> f64 {
+        let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+        for v in &self.cal {
+            range = (range.0.min(v[i]), range.1.max(v[i]))
+        }
+        range.1 - range.0
+    }
+    pub fn calibrate(&self, reference: f64, a: bool) -> Result<f64> {
+        ensure!(
+            self.cal.len() == 50 && !self.dirty && !self.clipped && !self.over,
+            "Wait for five clean seconds and clear clipping"
+        );
+        let i = a as usize;
+        ensure!(
+            self.spread(i) <= 0.5,
+            "Reference varies by more than 0.5 dB"
+        );
+        let level = self.levels()[i];
+        ensure!(
+            level > -95. && level < 0. && (40.0..=150.).contains(&reference),
+            "Invalid reference level"
+        );
+        Ok(reference - level)
+    }
+    pub fn packet(&mut self, x: &[f64]) -> Result<bool> {
+        ensure!(
+            x.len() == self.rate / 50 && x.iter().all(|s| s.is_finite() && s.abs() <= 16.),
+            "Invalid audio packet"
+        );
+        self.elapsed += x.len();
+        self.pending.extend_from_slice(x);
+        self.dirty |= x.iter().any(|s| s.abs() >= 0.999);
+        let complete = self.pending.len() == self.rate / 10;
+        self.recovered = false;
+        if self.over && !complete {
+            return Ok(false);
+        }
+        let held = self.over;
+        if held && !self.dirty {
+            self.reprime();
+            self.recovered = true
+        }
+        let samples = if held { self.pending.as_slice() } else { x };
+        self.history.feed(samples, &mut self.fft);
+        self.rta.feed(samples, &mut self.fft);
+        for d in &mut self.det {
+            d.process(samples, self.alpha)
+        }
+        if complete {
+            self.over = self.dirty;
+            self.clipped |= self.over;
+            self.ticks += 1;
+            if self.cal.len() == 50 {
+                self.cal.pop_front();
+            }
+            self.cal.push_back([
+                db(self.det[2].sum / self.pending.len() as f64),
+                db(self.det[0].sum / self.pending.len() as f64),
+            ]);
+        }
+        for (s, m) in self.slots.iter().zip(&mut self.meters) {
+            let c = if s.dose() {
+                0
+            } else {
+                CURVES.iter().position(|&v| v == s.0).unwrap_or(2)
+            };
+            let d = &self.det[c];
+            let level = d.level(&s.1) + self.offset.unwrap_or_default();
+            if complete {
+                m.commit(
+                    s,
+                    d.sum / self.pending.len() as f64,
+                    level,
+                    self.offset,
+                    self.over,
+                )
+            } else if matches!(s.1.as_str(), "Fast" | "Slow") {
+                m.observe(level)
+            }
+        }
+        if complete {
+            self.pending.clear();
+            self.dirty = false;
+            for d in &mut self.det {
+                d.peak = 0.;
+                d.sum = 0.
+            }
+        }
+        Ok(complete)
+    }
+}

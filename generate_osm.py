@@ -1,7 +1,7 @@
 """Rebuild the runtime section table from the unmodified OSM source. GPL-3.0-or-later."""
 
 from pathlib import Path
-import subprocess, tempfile, hashlib, sys, ast, math
+import json, subprocess, tempfile, hashlib, sys, ast, math
 
 root = Path(__file__).resolve().parent
 src = root / "upstream"
@@ -57,9 +57,9 @@ with tempfile.TemporaryDirectory() as temp:
     exe = path.with_suffix(".exe")
     subprocess.run(["c++", "-std=c++17", str(path), "-o", str(exe)], check=True)
     table = ast.literal_eval("{" + subprocess.check_output([str(exe)]).decode() + "}")
-    out = root / "osm_sections.py"
+    out = root / "src/sections.json"
     if "--check" in sys.argv:
-        from osm_sections import sections
+        sections = {int(k): v for k,v in json.loads(out.read_text()).items()}
 
         assert table.keys() == sections.keys()
         for r in table:
@@ -71,8 +71,4 @@ with tempfile.TemporaryDirectory() as temp:
             "Matched source hashes, GPL license, 7 rates and 28 compiled OSM sections"
         )
     else:
-        out.write_text(
-            "# GPL-3.0-or-later, generated from weighting.cpp (C) 2022 Pavel Smokotnin\nsections = "
-            + repr(table)
-            + "\n"
-        )
+        out.write_text(json.dumps(table, indent=2))
