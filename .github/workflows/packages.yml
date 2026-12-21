@@ -81,6 +81,19 @@ jobs:
             out/Field-*.msi
           if-no-files-found: error
           retention-days: 7
+      # Compare identical instrumented source copies only after packaging.
+      # The normal release job never includes the fixture or the old binary.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: github.event_name == 'pull_request' && github.head_ref == 'rust/gpui'
+        with:
+          ref: c0b1f9f034274d8e915fdfd827d6457dfff88874
+          path: profile-ref
+          persist-credentials: false
+      - name: Compare release builds on the same native host
+        if: github.event_name == 'pull_request' && github.head_ref == 'rust/gpui'
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r fixtures/profile.txt
+          python fixtures/profile.py
   verify-mac:
     needs: build
     if: always() && needs.build.result != 'skipped'

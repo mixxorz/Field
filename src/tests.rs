@@ -325,3 +325,54 @@ fn one_meter_edit_keeps_other_windows_and_history() {
     l.pending = true;
     assert!(l.set_slot(1, old).is_err());
 }
+
+#[test]
+fn scrolling_cache_matches_fresh_draw_and_reuses_static_textures() {
+    let mut h = History::new(48000, 48);
+    let mut r = Raster::default();
+    let mut rng = 21;
+    for i in 0..180 {
+        let v: Vec<f32> = if i == 94 {
+            vec![]
+        } else {
+            h.centers
+                .iter()
+                .map(|_| {
+                    rng = (rng * 1664525u64 + 1013904223) % 4294967296;
+                    -120.0 + (rng % 1300) as f32 / 10.
+                })
+                .collect()
+        };
+        h.rows.push_back(v.into());
+        h.seq += 1;
+        let (w, height, low) = match i {
+            0..=110 => (183, 241, -66),
+            111..=140 => (183, 241, -78),
+            141..=160 => (280, 89, -78),
+            _ => (366, 482, -78),
+        };
+        r.update(&h, w, height, 4, low, -30);
+        if i % 5 == 0 || (92..=97).contains(&i) {
+            let mut fresh = Raster::default();
+            fresh.update(&h, w, height, 4, low, -30);
+            assert!(
+                r.image.as_ref().unwrap().as_bytes(0) == fresh.image.as_ref().unwrap().as_bytes(0),
+                "row {i}"
+            );
+            for (x, y) in [(0., 0.), (0.4, 0.75), (0.99, 1.)] {
+                assert_eq!(r.sample(&h, x, y), fresh.sample(&h, x, y))
+            }
+        }
+    }
+    for _ in 0..101 {
+        h.rows.push_back(vec![-130.; h.centers.len()].into());
+        h.seq += 1;
+    }
+    r.update(&h, 366, 482, 4, -78, -30);
+    let old = r.image.clone().unwrap();
+    h.rows.push_back(vec![-110.; h.centers.len()].into());
+    h.seq += 1;
+    r.update(&h, 366, 482, 4, -78, -30);
+    assert!(std::sync::Arc::ptr_eq(&old, r.image.as_ref().unwrap()));
+    assert_eq!(r.sample(&h, 0.5, 1.).unwrap().2, -110.);
+}

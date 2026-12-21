@@ -423,8 +423,6 @@ impl Live {
                 .min(self.e.history.rows.len().saturating_sub(1))
         }
         draw || before != self.e.elapsed
-            || self.pending
-            || self.running && self.arrived.is_none() && !self.demo()
     }
     fn poll(&mut self) -> Result<()> {
         if !self.running {

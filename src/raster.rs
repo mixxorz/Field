@@ -52,7 +52,7 @@ pub struct Raster {
     bins: Vec<usize>,
     rows: Vec<Arc<[f32]>>,
     projected: HashMap<(usize, usize), Vec<f32>>,
-    colors: HashMap<(usize, usize, usize, usize), Vec<u8>>,
+    colors: HashMap<(usize, usize, usize), Vec<u8>>,
 }
 fn project(columns: &[(usize, usize)], w: usize, values: &[f32]) -> Vec<f32> {
     if values.is_empty() {
@@ -213,7 +213,6 @@ impl Raster {
         }
         self.projected
             .retain(|&(id, _), _| id <= seq && id > seq.saturating_sub(span + 1));
-        let mut pixels = vec![0; w * height * 4];
         let used = if height > span {
             ((self.rows.len() as f64 - 0.5) * height as f64 / span as f64).round_ties_even()
                 as usize
@@ -221,49 +220,66 @@ impl Raster {
             anchors.len()
         }
         .min(height);
-        let mut next = HashMap::new();
-        let mut j = 0;
-        for y in 0..used {
-            while j + 1 < anchors.len() && anchors[j + 1].0 <= y {
-                j += 1
-            }
-            let (ay, a) = anchors[j];
-            let (by, b) = anchors.get(j + 1).copied().unwrap_or((ay, a));
-            let off = y - ay;
-            let step = (by - ay).max(1);
-            let id = (a.0, b.0, off, step);
-            let line = if height > span {
-                self.colors.remove(&id)
-            } else {
-                None
-            }
-            .unwrap_or_else(|| {
-                let l = &self.projected[&a];
-                let r = &self.projected[&b];
-                if l.is_empty() || off > 0 && r.is_empty() {
-                    return [56, 52, 52, 255].repeat(w);
-                }
-                let mut buf = Vec::with_capacity(4 * w);
-                let scale = 10000. / (hi - lo) as f32;
-                let t = off as f32 / step as f32;
-                for x in 0..w {
-                    let db = if off == 0 || a == b {
-                        l[x]
-                    } else {
-                        l[x] + (r[x] - l[x]) * t
+        // Adjacent samples can be either floor(height/span) or ceil(height/span)
+        // pixels apart as they scroll. Keep both phases until the pair leaves
+        // the view. Exact sample rows are independent of this rounding.
+        let oldest = seq.saturating_sub(self.rows.len());
+        self.colors
+            .retain(|&(id, _, _), _| id > oldest && id <= seq);
+        let mut pixels = Vec::with_capacity(w * height * 4);
+        pixels.resize((height - used) * w * 4, 0);
+        let scale = 10000. / (hi - lo) as f32;
+        for (j, &(ay, a)) in anchors.iter().enumerate().rev() {
+            let (by, b) = anchors.get(j + 1).copied().unwrap_or((used, a));
+            let l = &self.projected[&a];
+            let r = &self.projected[&b];
+            for off in (0..by - ay).rev() {
+                let append = |buf: &mut Vec<u8>| {
+                    if l.is_empty() || off > 0 && r.is_empty() {
+                        for _ in 0..w {
+                            buf.extend_from_slice(&[56, 52, 52, 255]);
+                        }
+                        return;
+                    }
+                    let t = off as f32 / (by - ay) as f32;
+                    let mut write = |db: f32| {
+                        let n = ((db - lo as f32) * scale).round_ties_even() as u16;
+                        buf.extend_from_slice(&LUT[n.min(10000) as usize])
                     };
-                    let n = ((db - lo as f32) * scale).round_ties_even() as usize;
-                    buf.extend_from_slice(&LUT[n.min(10000)])
+                    if off == 0 || a == b {
+                        for &v in l {
+                            write(v)
+                        }
+                    } else {
+                        for (&v, &next) in l.iter().zip(r) {
+                            write(v + (next - v) * t)
+                        }
+                    }
+                };
+                if height > span {
+                    let id = if off == 0 || a == b {
+                        (a.0, 0, 0)
+                    } else {
+                        (a.0, off, by - ay)
+                    };
+                    let line = self.colors.entry(id).or_insert_with(|| {
+                        let mut line = Vec::with_capacity(w * 4);
+                        append(&mut line);
+                        line
+                    });
+                    pixels.extend_from_slice(line);
+                } else {
+                    append(&mut pixels);
                 }
-                buf
-            });
-            let start = (height - 1 - y) * w * 4;
-            pixels[start..start + w * 4].copy_from_slice(&line);
-            if height > span {
-                next.insert(id, line);
             }
         }
-        self.colors = next;
+        // Even as the history advances, identical pixels can keep the same
+        // GPU atlas entry, for example in sustained silence.
+        if self.image.as_ref().is_some_and(|img| {
+            img.size(0).width.0 as usize == w && img.as_bytes(0) == Some(&pixels[..])
+        }) {
+            return None;
+        }
         let frame =
             image::Frame::new(image::RgbaImage::from_raw(w as u32, height as u32, pixels).unwrap());
         self.image.replace(Arc::new(RenderImage::new(vec![frame])))

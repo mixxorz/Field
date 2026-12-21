@@ -139,6 +139,8 @@ pub struct Ui {
     arrow: String,
     l: Live,
     focus: FocusHandle,
+    polling: bool,
+    painted_status: &'static str,
     mode: usize,
     ptr: Pt,
     hits: Vec<(Rect, String)>,
@@ -176,25 +178,14 @@ impl Ui {
         l.error = error;
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        cx.spawn(async move |me, cx| {
-            let mut wait = 10;
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(wait))
-                    .await;
-                let Ok(ms) = me.update(cx, |s, cx| s.tick(cx)) else {
-                    break;
-                };
-                wait = ms;
-            }
-        })
-        .detach();
         Self {
             updates: crate::update::Updates::new(&l.prefs.data),
             replace: false,
             arrow: String::new(),
             l,
             focus,
+            polling: false,
+            painted_status: "",
             mode,
             ptr: (-1., -1.),
             hits: vec![],
@@ -215,13 +206,43 @@ impl Ui {
             last_image: None,
         }
     }
+    fn needs_poll(&self) -> bool {
+        self.l.running
+            || self.l.scanning()
+            || self.updates.busy()
+            || (crate::update::TAG.is_some() && self.l.prefs.data["autoUpdates"] == true)
+    }
+    // Input actions, rescans and update checks invalidate the window. Resume
+    // the timer on that render and let it exit once there is no work left.
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.needs_poll() {
+            return;
+        }
+        self.polling = true;
+        cx.spawn(async move |me, cx| {
+            let mut wait = 10;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait))
+                    .await;
+                let Ok(ms) = me.update(cx, |s, cx| s.tick(cx)) else {
+                    break;
+                };
+                if ms == 0 {
+                    break;
+                }
+                wait = ms;
+            }
+        })
+        .detach();
+    }
     fn tick(&mut self, cx: &mut Context<Self>) -> u64 {
         let unit = self.l.prefs.bounds(self.l.e.offset);
         let refresh = self.l.tick() | self.housekeeping();
         if self.panel == "graph" && unit != self.l.prefs.bounds(self.l.e.offset) {
             self.show("graph")
         }
-        if refresh {
+        if refresh || self.painted_status != self.l.status() {
             cx.notify()
         }
         if self.args.iter().any(|s| s == "--smoke") && self.mark.elapsed().as_secs() >= 5 {
@@ -260,7 +281,10 @@ impl Ui {
             println!("PASS Field GPUI, FFT, history, meters");
             cx.quit()
         }
-        if self.l.running {
+        if !self.needs_poll() {
+            self.polling = false;
+            0
+        } else if self.l.running {
             8
         } else if self.l.scanning() {
             50
@@ -564,6 +588,8 @@ fn pt(p: Point<Pixels>) -> Pt {
 }
 impl Render for Ui {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.wake(cx);
+        self.painted_status = self.l.status();
         let size = w.viewport_size();
         let mut f = Frame {
             pointer: self.ptr,
@@ -610,6 +636,9 @@ impl Render for Ui {
                 }),
             )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.ptr == pt(e.position) {
+                    return;
+                }
                 s.ptr = pt(e.position);
                 s.dragging();
                 cx.notify()
