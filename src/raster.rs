@@ -51,8 +51,17 @@ pub struct Raster {
     columns: Vec<(usize, usize)>,
     bins: Vec<usize>,
     rows: Vec<Arc<[f32]>>,
+    blocks: HashMap<usize, Vec<f32>>,
     projected: HashMap<(usize, usize), Vec<f32>>,
     colors: HashMap<(usize, usize, usize), Vec<u8>>,
+}
+// Max is associative for the finite dB readings in History. Reuse only
+// whole, sequence-aligned blocks inside a pixel. Partial edges stay exact.
+// Gaps are checked before pooling. The cursor always uses the raw rows.
+fn peaks(values: &mut [f32], row: &[f32]) {
+    for (v, &n) in values.iter_mut().zip(row) {
+        *v = if n > *v { n } else { *v };
+    }
 }
 fn project(columns: &[(usize, usize)], w: usize, values: &[f32]) -> Vec<f32> {
     if values.is_empty() {
@@ -160,6 +169,7 @@ impl Raster {
             self.key = Some(key);
             self.projected.clear();
             self.colors.clear();
+            self.blocks.clear();
             let top = 20000f64.min(h.rate as f64 / 2.);
             self.columns = h
                 .centers
@@ -213,6 +223,8 @@ impl Raster {
         if span >= 2 * height {
             self.projected.clear();
         }
+        self.blocks
+            .retain(|&id, _| id <= seq && id > seq.saturating_sub(count));
         let mut anchors = vec![];
         let mut i = 0;
         while i < self.rows.len() {
@@ -231,9 +243,23 @@ impl Raster {
                     return project(&self.columns, w, &part[0]);
                 }
                 let mut vals = part[0].to_vec();
-                for row in &part[1..] {
-                    for (v, n) in vals.iter_mut().zip(row.iter()) {
-                        *v = v.max(*n)
+                const BLOCK: usize = 8;
+                let mut k = 1;
+                while k < part.len() {
+                    let newest = id.0 - k;
+                    if newest % BLOCK == 0 && k + BLOCK <= part.len() {
+                        let block = self.blocks.entry(newest).or_insert_with(|| {
+                            let mut v = part[k].to_vec();
+                            for row in &part[k + 1..k + BLOCK] {
+                                peaks(&mut v, row);
+                            }
+                            v
+                        });
+                        peaks(&mut vals, block);
+                        k += BLOCK;
+                    } else {
+                        peaks(&mut vals, &part[k]);
+                        k += 1;
                     }
                 }
                 project(&self.columns, w, &vals)
