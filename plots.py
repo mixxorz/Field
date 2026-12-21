@@ -393,6 +393,7 @@ class HistoryPlot(QWidget):
         self.setCursor(Qt.CrossCursor)
         self.pointer = None
         self.cacheKey = None
+        self.color_cache = None
         self.frozen = None
         self.bounds = {name: LevelArrow(self, name) for name in ("Ceiling", "Floor")}
         self.constrain()
@@ -501,6 +502,33 @@ class HistoryPlot(QWidget):
     def pixel_size(area, dpr):
         return max(1, round(area.width() * dpr)), max(1, round(area.height() * dpr))
 
+    def scrolling_colors(self, levels, positions, seq, advance):
+        """Reuse exact dB blends for adjacent frames moving across the raster."""
+        n, width = self.projected.shape
+        if self.color_cache is None:
+            # Physical row spacing can alternate (e.g. 4 and 5 pixels). Cache
+            # each distinct interpolation fraction used by color_rows.
+            first = positions.astype(np.intp)
+            fractions, slots = np.unique(
+                (positions - first).astype(np.float32), return_inverse=True
+            )
+            count = n * len(fractions)
+            if count > 3 * len(positions) or count * width * 4 > 32 * 1024**2:
+                return color_rows(self.projected, levels, positions)
+            colors = np.empty((count, width), dtype=np.uint32)
+            self.color_cache = first, fractions, slots, colors
+            advance = n
+
+        first, fractions, slots, colors = self.color_cache
+        # Index by absolute frame number modulo the visible frame count.
+        # Refresh the former endpoint too, since it now has a successor.
+        changed = np.arange(max(0, n - advance - 1), n)
+        phases = len(fractions)
+        indices = ((seq + changed) % n)[:, None] * phases + np.arange(phases)
+        samples = changed[:, None] + fractions
+        colors[indices.ravel()] = color_rows(self.projected, levels, samples.ravel())
+        return colors[((seq + first) % n) * phases + slots]
+
     def render_history(self, spec, rows, seq, seconds, levels, dpr, area):
         width, height = self.pixel_size(area, dpr)
         geometry = (spec, spec.ppo, width, height, levels, seconds, dpr)
@@ -536,7 +564,17 @@ class HistoryPlot(QWidget):
             positions = np.interp(
                 np.arange(used)[::-1], bins, np.arange(len(rows))[::-1]
             )
-        self.rgb = color_rows(self.projected, levels, positions)
+        # Only a full, scrolling view reuses the same time grid. A change
+        # of source, geometry, levels or duration already sets advance to 0.
+        if (
+            positions is not None
+            and len(rows) == frame_count(seconds)
+            and 0 < advance < len(rows)
+        ):
+            self.rgb = self.scrolling_colors(levels, positions, seq, advance)
+        else:
+            self.color_cache = None
+            self.rgb = color_rows(self.projected, levels, positions)
         self.image = QImage(
             self.rgb.data,
             width,

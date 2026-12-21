@@ -4,7 +4,7 @@
 import unittest
 
 import numpy as np
-from PySide6.QtCore import QPointF, QSettings
+from PySide6.QtCore import QPointF, QRectF, QSettings
 from PySide6.QtGui import QImage, QPainter
 
 from spectrogram import BandPixels, Spectrogram, color_map, color_rows
@@ -110,6 +110,40 @@ class NativeSpectrogram(unittest.TestCase):
         p.cacheKey = None
         p.grab()
         self.assertEqual(incremental, p.image)
+
+    def test_scrolling_colors_match_uncached_raster(self):
+        _, spec, plot = self.window()
+        frames = np.random.default_rng(12).uniform(
+            -95, -15, (320, len(spec.centers))
+        ).astype("f")
+        area = QRectF(0, 0, 317, 231)
+        levels = LEVELS
+
+        def check(seq, scale):
+            rows = frames[seq - 101 : seq]
+            plot.render_history(spec, rows, seq, 4, levels, scale, area)
+            width, height = plot.pixel_size(area, scale)
+            bins = plot.row_bins(101, height, 4)
+            pos = np.interp(np.arange(height)[::-1], bins, np.arange(101)[::-1])
+            projected = BandPixels(spec.centers, width, 20000).project(rows)
+            expected = color_rows(projected, levels, pos)
+            np.testing.assert_array_equal(plot.rgb, expected)
+
+        for scale in (1, 1.25, 1.5, 2):
+            check(101, scale)
+            check(102, scale)
+            self.assertIsNotNone(plot.color_cache)
+            cache = plot.color_cache
+            for seq in (103, 107, 190, 205):
+                check(seq, scale)
+                self.assertIs(plot.color_cache, cache)
+            levels = (-79, -24) if levels == LEVELS else LEVELS
+            check(205, scale)
+            self.assertIsNone(plot.color_cache)
+            check(206, scale)
+            check(115, scale)  # rewind
+            check(116, scale)
+            check(317, scale)  # no overlap
 
     def test_compressed_cursor_finds_measured_transient(self):
         w, s, p = self.window()
