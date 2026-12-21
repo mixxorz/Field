@@ -499,6 +499,10 @@ class HistoryPlot(QWidget):
         if first == last:
             if HOP_MS * height <= 1000 * seconds:
                 return None
+            if 0 < first < len(rows) and (
+                np.isnan(rows[-first][0]) or np.isnan(rows[-first - 1][0])
+            ):
+                return None
             # Interpolated time rows resolve to the nearest measured frame.
             age = (1 - fraction) * seconds
             first = max(0, int(np.ceil(age / HOP_SECONDS - 0.5 - 1e-9)))
@@ -506,6 +510,8 @@ class HistoryPlot(QWidget):
                 return None
             last = first + 1
         block = np.asarray(rows[::-1][first:last])[:, band:end]
+        if np.isnan(block[:, 0]).any():
+            return None
         dt, df = np.unravel_index(block.argmax(), block.shape)
         return spec.centers[band + df], (back + first + dt) * HOP_SECONDS, block[dt, df]
 
@@ -561,6 +567,11 @@ class HistoryPlot(QWidget):
                 rows = np.stack([g.max(axis=0) for g in groups[::-1]])
             else:
                 rows = np.maximum.reduceat(rows[::-1], starts, axis=0)[::-1]
+        # A missing frame invalidates its whole compressed pixel. Keep the
+        # mask separate so the color cache never interpolates NaN values.
+        gaps = np.isnan(rows[:, 0])
+        if gaps.any():
+            rows[gaps] = 0
         advance = seq - prior[1] if same else 0
         overlap = len(rows) - advance
         if step > 1 and advance > 0 and 0 < overlap <= prior[2]:
@@ -586,6 +597,12 @@ class HistoryPlot(QWidget):
         else:
             self.color_cache = None
             self.rgb = color_rows(self.projected, levels, positions)
+        if gaps.any():
+            if positions is not None:
+                gaps = (
+                    gaps[positions.astype(int)] | gaps[np.ceil(positions).astype(int)]
+                )
+            self.rgb[gaps] = 0xFF343438
         self.image = QImage(
             self.rgb.data,
             width,

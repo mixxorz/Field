@@ -83,7 +83,10 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(w.count.isEnabled())
         rows = read(path)[1]
         self.assertEqual([r[3] for r in rows if not r[-1]], [False, True, False])
-        self.assertEqual(sum("GAP" in r[-1] for r in rows), 2)
+        self.assertEqual(
+            [r[-1] for r in rows if r[-1].startswith("GAP")],
+            ["GAP · Fixture gap", "GAP · Overload recovery"],
+        )
         self.assertEqual(len(w.engine.calhistory), 1)
         self.assertAlmostEqual(rows[-1][0] - w.logStart, 0.32, places=5)
 

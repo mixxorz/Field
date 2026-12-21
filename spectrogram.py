@@ -133,6 +133,17 @@ class Spectrogram:
         self.correction = None
         self.gain = 1.0
 
+    def gap(self, missing):
+        """Keep the hop grid, invalidating every FFT that crosses lost audio."""
+        total = len(self.pending) + missing
+        count = max(0, (total - FFT_SIZE) // self.hop + 1)
+        if count:
+            blank = np.full(len(self.centers), np.nan, dtype="f")
+            self.frames.extend([blank] * min(count, self.frames.maxlen))
+            self.sequence += count
+        # A bounded invalid prefix marks partial windows. Never FFT it.
+        self.pending = np.full(total - count * self.hop, np.nan)
+
     def feed(self, block, correction=None):
         # Audio sample time is authoritative. Avoid stretching time on UI stalls.
         if self.correction is not correction:
@@ -144,6 +155,11 @@ class Spectrogram:
             )
         samples = np.concatenate((self.pending, block))
         while samples.size >= FFT_SIZE:
+            if np.isnan(samples[0]):
+                self.frames.append(np.full(len(self.centers), np.nan, dtype="f"))
+                self.sequence += 1
+                samples = samples[self.hop :]
+                continue
             fft = np.fft.rfft(samples[:FFT_SIZE] * self.window)[:-1]
             power = np.abs(fft) ** 2 * self.normalization * self.gain
             bands = self.weights @ power
