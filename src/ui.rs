@@ -216,7 +216,11 @@ impl Ui {
         }
     }
     fn tick(&mut self, cx: &mut Context<Self>) -> u64 {
+        let unit = self.l.prefs.bounds(self.l.e.offset);
         let refresh = self.l.tick() | self.housekeeping();
+        if self.panel == "graph" && unit != self.l.prefs.bounds(self.l.e.offset) {
+            self.show("graph")
+        }
         if refresh {
             cx.notify()
         }
@@ -321,6 +325,9 @@ impl Ui {
             )
         }
         f.btn(w - 49., 5., 39., "menu", "•••");
+        if self.updates.offer.is_some() {
+            f.rect([w - 15., 5., 5., 5.], ORANGE)
+        }
         f.rect([8., 37., w - 16., 37.], PANEL);
         f.text(16., 47., 12., WHITE, "Input");
         let dw = w - 695.;
@@ -406,7 +413,7 @@ impl Ui {
                 }
             }
             let thresholds = &l.prefs.data["levelColors"][format!("{i}/{unit}")];
-            if !warm && !s.dose() {
+            if !s.dose() {
                 if let (Some(v), Some(a), Some(b)) =
                     (m.display, thresholds[0].as_f64(), thresholds[1].as_f64())
                 {
@@ -416,6 +423,14 @@ impl Ui {
                         c = ORANGE
                     }
                 }
+            }
+            if unit == "dB SPL"
+                && l.log
+                    .as_ref()
+                    .and_then(|log| log.meta["limit"].as_f64())
+                    .is_some_and(|limit| m.display.is_some_and(|v| v >= limit))
+            {
+                c = RED
             }
             let value = m
                 .display
@@ -469,7 +484,7 @@ impl Ui {
                     if s.dose() {
                         v / 100.
                     } else {
-                        (v - e.offset.unwrap_or(0.) + 90.) / 90.
+                        (v - e.offset.unwrap_or(0.) + 100.) / 100.
                     }
                 })
                 .unwrap_or(0.)
@@ -487,7 +502,18 @@ impl Ui {
             "Field"
         };
         f.text(9., h - 20., 11., MUTED, status);
-        f.text(w - 77., h - 20., 12., WHITE, &clock(e.elapsed / e.rate));
+        f.text(
+            w - 77.,
+            h - 20.,
+            12.,
+            WHITE,
+            &format!(
+                "{:02}:{:02}:{:02}",
+                e.elapsed / e.rate / 3600,
+                e.elapsed / e.rate / 60 % 60,
+                e.elapsed / e.rate % 60
+            ),
+        );
         if e.clipped {
             f.text(w - 199., h - 20., 12., RED, "Clip · Clear");
             f.hit([w - 203., h - 23., 100., 22.], "clip")
@@ -707,14 +733,25 @@ impl Ui {
         let offset = if cal { e.offset.unwrap() } else { 0. };
         let unit = if cal { "dB SPL" } else { "dBFS" };
         let py = |v: f64| y + h * ((hi - v) / (hi - lo)).clamp(0., 1.) as f32;
-        let step = [
-            0.1, 0.2, 0.5, 1., 2., 5., 10., 15., 20., 30., 50., 100., 200.,
-        ]
-        .into_iter()
-        .find(|s| h as f64 * s / (hi - lo) >= 18.)
-        .unwrap_or(250.);
-        let mut level = (hi / step).floor() * step;
-        while level + 0.0001 >= lo {
+        let target = (hi - lo) / (h as f64 / 25.).floor().clamp(1., 12.);
+        let decade = 10_f64.powf(target.log10().floor());
+        let step = [1., 2., 5., 10.]
+            .into_iter()
+            .map(|v| v * decade)
+            .find(|v| *v >= target)
+            .unwrap_or(10. * decade);
+        let mut levels = vec![hi, lo];
+        let mut tick = (hi / step).floor() * step;
+        while tick > lo {
+            if (hi - tick).min(tick - lo) * h as f64 >= 20. * (hi - lo) {
+                levels.push(tick)
+            }
+            tick -= step;
+        }
+        if levels.len() == 2 && h >= 50. {
+            levels.push((hi + lo) / 2.)
+        }
+        for level in levels {
             let j = py(level);
             f.rect([x, j, b, 1.], 0x292a2c);
             f.center(
@@ -724,7 +761,6 @@ impl Ui {
                 MUTED,
                 &format!("{}", (level * 100.).round() / 100.),
             );
-            level -= step
         }
         let px = |i: usize| x + b * scale(r.centers[i], top, axis);
         let mut read = String::new();
@@ -858,6 +894,19 @@ impl Ui {
             }
         }
         badge(f, rect, "dBFS", read);
+        if paused || back > 0 {
+            f.rect([x + 47., y + 6., 59., 18.], PANEL);
+            f.text(
+                x + 51.,
+                y + 8.,
+                10.,
+                ORANGE,
+                if paused { "PAUSED" } else { "REWIND" },
+            )
+        }
+        if hist.rows.is_empty() {
+            f.center(x + b / 2., y + h / 2., 12., MUTED, "Waiting for audio")
+        }
         for (name, v) in [("Floor", lo), ("Ceiling", hi)] {
             let cy = y
                 + 29.

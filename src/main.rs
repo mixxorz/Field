@@ -18,7 +18,13 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.len() >= 3 && args[1] == "--audio-worker" {
         if let Err(e) = audio::worker(&args) {
-            println!("ERROR {e:#}");
+            use std::io::Write;
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|err| err.kind() == std::io::ErrorKind::BrokenPipe)
+            {
+                return;
+            }
+            let _ = writeln!(std::io::stdout(), "ERROR {e:#}");
             std::process::exit(1)
         }
         return;
@@ -75,3 +81,5 @@ fn main() {
         cx.activate(true);
     });
 }
+#[cfg(test)]
+mod tests;

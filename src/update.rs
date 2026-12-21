@@ -381,3 +381,56 @@ impl Updates {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn channels_and_versions() {
+        let package = "Field-x64.msi";
+        let releases=[("test-2026-12-30-abc",true,3),("nightly-2026-12-24",true,2),("v2",false,1)].map(|(tag,pre,v)|json!({"tag_name":tag,"prerelease":pre,"draft":false,"assets":[{"name":package,"size":10},{"name":format!("Field-version-13.28.{v}.txt")}]}));
+        let pick = |n, tag, version| select(&releases, n, tag, version, package).unwrap();
+        assert_eq!(
+            pick(true, "test", "0.1.1").unwrap().tag,
+            "nightly-2026-12-24"
+        );
+        assert_eq!(pick(false, "test", "0.1.1").unwrap().tag, "v2");
+        assert!(pick(true, "nightly-2026-12-25", "0.1.1").is_none());
+        assert!(pick(true, "v2", "13.28.2").is_none());
+        assert!(pick(false, "v2", "13.27.9").is_none());
+        assert!(version("13.28.65536").is_err());
+        assert!(rank("nightly-2026-02-30", true).is_none());
+    }
+    #[test]
+    fn staged_bytes_and_metadata_authenticated() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[17; 32]);
+        let public = key.verifying_key().to_bytes();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Field-x64.msi");
+        std::fs::write(&file, b"demo").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"demo"));
+        let sig = key
+            .sign(format!("Field-v1\nstable\nv4\nField-x64.msi\n1.2.3\n4\n{digest}\n").as_bytes());
+        let mut stage = Stage {
+            dir,
+            sig,
+            offer: Offer {
+                tag: "v4".into(),
+                nightly: false,
+                asset: "Field-x64.msi".into(),
+                notes: String::new(),
+                size: 4,
+                version: "1.2.3".into(),
+            },
+        };
+        assert_eq!(stage.verify(public).unwrap(), digest);
+        stage.offer.nightly = true;
+        assert!(stage.verify(public).is_err());
+        stage.offer.nightly = false;
+        std::fs::write(&file, b"edit").unwrap();
+        assert!(stage.verify(public).is_err());
+        assert!(KEY.is_none());
+    }
+}

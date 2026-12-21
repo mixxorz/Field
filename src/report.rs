@@ -290,6 +290,38 @@ impl Report {
                     p(1.)
                 )
             }
+            // Keep bucket endpoints and extrema, never bridge a gap.
+            if s.points.len() > 6000 {
+                let mut reduced = Vec::new();
+                let mut first = 0;
+                while first < s.points.len() {
+                    let bin = (s.points[first].0 * 1500.) as usize;
+                    let mut lo = first;
+                    let mut hi = first;
+                    let mut next = first + 1;
+                    while next < s.points.len()
+                        && !s.points[next].2
+                        && (s.points[next].0 * 1500.) as usize == bin
+                    {
+                        if s.points[next].1 < s.points[lo].1 {
+                            lo = next
+                        }
+                        if s.points[next].1 > s.points[hi].1 {
+                            hi = next
+                        }
+                        next += 1;
+                    }
+                    let mut indices = [first, lo, hi, next - 1];
+                    indices.sort_unstable();
+                    for (i, &k) in indices.iter().enumerate() {
+                        if i == 0 || indices[i - 1] != k {
+                            reduced.push(s.points[k])
+                        }
+                    }
+                    first = next;
+                }
+                s.points = reduced;
+            }
             self.series.push(s)
         }
         Ok(())

@@ -28,7 +28,9 @@ jobs:
           cargo fmt --check
       - run: cargo test --locked
       - if: runner.os == 'Linux'
-        run: xvfb-run -a cargo run --locked -- --smoke --spectrogram --require-driver
+        run: |
+          xvfb-run -a cargo run --locked -- --smoke --spectrogram --require-driver
+          timeout 25 python3 fixtures/alsa.py target/debug/field
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
   plan:

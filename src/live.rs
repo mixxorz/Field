@@ -40,7 +40,7 @@ pub struct Live {
     arrived: Option<Instant>,
     opened: bool,
     expected: u64,
-    extra: f64,
+
     profile: Value,
     record_start: f64,
     rng: u64,
@@ -70,11 +70,12 @@ impl Live {
             arrived: None,
             opened: false,
             expected: 0,
-            extra: 0.,
+
             profile: Value::Null,
             record_start: 0.,
             rng: 21,
         };
+        #[cfg(not(test))]
         s.refresh();
         s.reset();
         if demo {
@@ -230,7 +231,9 @@ impl Live {
         let reference = [Some(94.), Some(114.), Some(v), None, None][i];
         let value = if let Some(n) = reference {
             ensure!(
-                self.running && self.arrived.is_some_and(|t| t.elapsed().as_millis() < 250),
+                self.running
+                    && self.arrived.is_some_and(|t| t.elapsed().as_millis() < 250)
+                    && self.driver.as_ref().is_some_and(|d| d.rx.is_empty()),
                 "Wait for continuous input"
             );
             self.e.calibrate(n, i == 2)?
@@ -264,7 +267,7 @@ impl Live {
         self.running = true;
         self.expected = 0;
         self.arrived = None;
-        self.extra = 0.;
+
         self.started = Instant::now();
         self.origin = now();
         self.opened = false;
@@ -274,6 +277,7 @@ impl Live {
     }
     pub fn stop(&mut self) {
         self.running = false;
+        self.e.rta.peaks.clear();
         self.pending = false;
         self.driver = None;
         if let Some(log) = self.log.take() {
@@ -307,12 +311,16 @@ impl Live {
     pub fn ingest(&mut self, p: Packet) -> Result<()> {
         let rate = self.dev.rate;
         let n = rate / 50;
-        let t = self.origin + p.seq as f64 * 0.02 + p.extra;
+        let t = p.origin + p.seq as f64 * 0.02;
         if p.bad || p.seq != self.expected + 1 {
             let missed = (p.seq.saturating_sub(self.expected) as usize)
                 .saturating_sub(usize::from(!p.bad))
                 * n
-                + ((p.extra - self.extra).max(0.) * rate as f64).round() as usize;
+                + if self.expected == 0 {
+                    0
+                } else {
+                    ((p.origin - self.origin).max(0.) * rate as f64).round() as usize
+                };
             self.e.gap(missed);
             if let Some(log) = &mut self.log {
                 log.event(t - 0.001, "GAP · Input discontinuity")?
@@ -322,7 +330,7 @@ impl Live {
             return Ok(());
         }
         self.expected = p.seq;
-        self.extra = p.extra;
+        self.origin = p.origin;
         if p.bad {
             return Ok(());
         }
@@ -354,7 +362,13 @@ impl Live {
                 match result {
                     Ok(v) => {
                         self.ready[i] = true;
-                        self.devices.extend(v);
+                        for device in v {
+                            if device.index == i32::MAX {
+                                self.notices.push(device.name)
+                            } else {
+                                self.devices.push(device)
+                            }
+                        }
                         self.devices.sort_by_key(|d| d.asio)
                     }
                     Err(e) => self.notices.push(format!("{e:#}")),
@@ -385,6 +399,7 @@ impl Live {
             }
         }
         let before = self.e.elapsed;
+        let seq = self.e.history.seq;
         if let Err(err) = self.poll() {
             if let Some(log) = &mut self.log {
                 let _ = log.event(now(), &format!("GAP · {err}"));
@@ -393,7 +408,13 @@ impl Live {
             self.error = format!("{err:#}");
             draw = true
         }
-        draw || before != self.e.elapsed || self.pending
+        if self.raster.frozen.is_none() && self.raster.back > 0 {
+            self.raster.back = (self.raster.back + self.e.history.seq.saturating_sub(seq))
+                .min(self.e.history.rows.len().saturating_sub(1))
+        }
+        draw || before != self.e.elapsed
+            || self.pending
+            || self.running && self.arrived.is_none() && !self.demo()
     }
     fn poll(&mut self) -> Result<()> {
         if !self.running {
@@ -401,6 +422,17 @@ impl Live {
         }
         if self.demo() {
             let n = (self.started.elapsed().as_secs_f64() * 50.) as u64;
+            if n > self.expected + 160 {
+                let missed = n - self.expected - 1;
+                self.expected += missed;
+                self.e.gap(missed as usize * 960);
+                if let Some(log) = &mut self.log {
+                    log.event(
+                        self.origin + self.expected as f64 * 0.02,
+                        "GAP · Demo interrupted",
+                    )?
+                }
+            }
             while self.expected < n {
                 let x = synthetic(self.expected as usize * 960, &mut self.rng);
                 self.expected += 1;
@@ -413,7 +445,12 @@ impl Live {
                 self.started = Instant::now();
                 self.origin = now()
             }
-            while let Ok(p) = self.driver.as_ref().unwrap().rx.try_recv() {
+            // Bound work to the queue present when we woke, even for a
+            // misbehaving or non-realtime driver.
+            for _ in 0..self.driver.as_ref().unwrap().rx.len() {
+                let Ok(p) = self.driver.as_ref().unwrap().rx.try_recv() else {
+                    break;
+                };
                 self.ingest(p)?
             }
             ensure!(
@@ -439,4 +476,69 @@ pub fn synthetic(start: usize, rng: &mut u64) -> Vec<f64> {
                 + noise
         })
         .collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn real_session_gap_and_clip_keep_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = Live::new(Settings::new(json!({"meterLayout":5})), false);
+        let d = Device {
+            name: "ASIO / Test".into(),
+            index: 1,
+            channels: 128,
+            rate: 48000,
+            asio: true,
+        };
+        l.choose(d.clone(), Some(43)).unwrap();
+        assert!(!l.running);
+        l.e.offset = Some(120.);
+        let log = Log::begin(
+            dir.path(),
+            json!({"device":d.name,"channel":44,"cal":"simulated"}),
+            &l.e,
+        )
+        .unwrap();
+        let path = log.path.clone();
+        l.log = Some(log);
+        assert!(l.choose(Device::demo(), None).is_err());
+        for i in 1..=100 {
+            if i == 61 {
+                continue;
+            }
+            let packet = Packet {
+                seq: i,
+                bad: false,
+                origin: 100.,
+                samples: vec![if (51..=55).contains(&i) { 1. } else { 0.04 }; 960],
+            };
+            l.ingest(packet).unwrap();
+            if i == 50 {
+                l.prefs.data["plot"]["History s"] = json!(300);
+                l.configure(false);
+                assert_eq!(l.e.ticks, 10);
+                assert!(l.e.history.seq > 0)
+            }
+            if i == 60 {
+                assert!(l.e.clipped && l.e.recovered);
+                assert_eq!(l.e.ticks, 1)
+            }
+        }
+        assert_eq!(l.e.elapsed, 96000);
+        assert_eq!(l.e.history.seq, 42);
+        assert!(l.e.history.rows.iter().any(|v| v.is_empty()));
+        assert!(!l.e.history.rows[0].is_empty());
+        assert_eq!(l.e.offset, Some(120.));
+        l.stop();
+        let r = Report::read(&path).unwrap();
+        assert_eq!(r.series.len(), 6);
+        assert_eq!(r.meta["channel"], 44);
+        assert_eq!(r.all.iter().filter(|r| r.5.starts_with("GAP")).count(), 2);
+        assert!(r.all.iter().any(|r| r.3));
+        assert!(r.all.windows(2).all(|v| v[1].0 >= v[0].0));
+        l.choose(Device::demo(), None).unwrap();
+        assert_eq!(l.e.elapsed, 0);
+        assert!(l.e.history.rows.is_empty());
+    }
 }

@@ -125,7 +125,15 @@ impl Ui {
                             },
                             d.channels,
                             d.rate,
-                            if d.supported() { "" } else { "   unavailable" }
+                            if d.channels == 0 {
+                                "   No input channels"
+                            } else if d.rate == 0 {
+                                "   Clock unavailable"
+                            } else if d.supported() {
+                                ""
+                            } else {
+                                "   Unsupported rate"
+                            }
                         )
                     })
                     .collect::<Vec<_>>();
@@ -252,8 +260,8 @@ impl Ui {
                 let d = match k.key.as_str() {
                     "up" | "right" => 1,
                     "down" | "left" => -1,
-                    "pageup" => 10,
-                    "pagedown" => -10,
+                    "pageup" => 5,
+                    "pagedown" => -5,
                     "enter" => {
                         self.show("graph");
                         self.edit = Some(if k2 == "Floor" { 3 } else { 4 });
@@ -387,7 +395,7 @@ impl Ui {
             }
             "note" => {
                 if let Some(log) = &mut self.l.log {
-                    log.event(log.last.max(now() - 0.1), &f[0])?
+                    log.event(if log.last > 0. { log.last } else { now() }, &f[0])?
                 }
             }
             "finish" => return self.finish(self.l.finished.clone().unwrap()),
@@ -439,7 +447,10 @@ impl Ui {
                     if let Some(mut path) = result?? {
                         path.set_extension(&ext);
                         if ext == "field" {
-                            s.finish(path)?
+                            s.finish(path)?;
+                            if s.quit {
+                                cx.quit()
+                            }
                         } else {
                             ensure!(!path.exists(), "Choose a new output filename");
                             s.report
@@ -529,7 +540,8 @@ impl Ui {
             }
             "reset" => self.l.reset(),
             "refresh" => {
-                ensure!(!self.l.running, "Stop before refreshing inputs");
+                ensure!(!self.l.scanning(), "Already refreshing devices");
+                self.l.stop();
                 self.l.refresh()
             }
             "clip" => self.l.e.clipped = false,
@@ -577,8 +589,15 @@ impl Ui {
                 self.show("")
             }
             "save" => self.save()?,
-            "back" => self.scroll = self.scroll.saturating_sub(10),
-            "next" => self.scroll = (self.scroll + 10).min(self.max_scroll()),
+            "back" => {
+                self.scroll =
+                    self.scroll
+                        .saturating_sub(if self.panel == "report" { 3 } else { 10 })
+            }
+            "next" => {
+                self.scroll = (self.scroll + if self.panel == "report" { 3 } else { 10 })
+                    .min(self.max_scroll())
+            }
             "method" => self.choice = (self.choice + 1) % 5,
             "response" | "weight" => {
                 let (i, opts) = if id == "response" {
@@ -653,6 +672,9 @@ impl Ui {
             "download" => self.updates.start(true),
             "auto" => {
                 self.l.prefs.data["autoUpdates"] = json!(self.l.prefs.data["autoUpdates"] != true);
+                if self.l.prefs.data["autoUpdates"] == true {
+                    self.updates.start(false)
+                }
                 self.l.prefs.save()?
             }
             "switch" => {
@@ -762,7 +784,7 @@ impl Ui {
                 f.btn(w - 382. + 93. * i as f32, 8., 86., key, label)
             }
             let mut g = Frame::default();
-            let height = (h - 117.).max(125. + self.l.e.slots.len() as f32 * 53.);
+            let height = (h - 117.).max(125. + r.series.len() as f32 * 53.);
             crate::chart::chart(&mut g, r, w, height, None);
             let k = (h - 117.) / height;
             for op in g.ops {
@@ -851,7 +873,14 @@ impl Ui {
                     ("reports", "Reports…"),
                     ("recent", "Reopen last session"),
                     ("alarm", "Recording alarm…"),
-                    ("updates", "Check for Updates…"),
+                    (
+                        "updates",
+                        if self.updates.offer.is_some() {
+                            "●  Update available"
+                        } else {
+                            "Check for Updates…"
+                        },
+                    ),
                     ("close", "Close Field"),
                 ]
                 .iter()

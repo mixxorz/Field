@@ -78,7 +78,7 @@ impl Settings {
         .join("Field Audio");
         Self::from_dir(&dir)
     }
-    fn from_dir(dir: &Path) -> Result<Self> {
+    pub(crate) fn from_dir(dir: &Path) -> Result<Self> {
         let path = dir.join("Field.json");
         let old = dir.join("Field.ini");
         let data = if path.exists() {

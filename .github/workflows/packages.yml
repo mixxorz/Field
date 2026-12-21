@@ -74,6 +74,7 @@ jobs:
           retention-days: 7
   verify-mac:
     needs: build
+    if: always() && needs.build.result != 'skipped'
     strategy:
       fail-fast: false
       matrix:
@@ -114,5 +115,15 @@ jobs:
             cmp "$file" "out/Field.app/Contents/Resources/compliance/$file"
           done
           uname -m
+          du -sk out/Field.app out/Field-universal.zip
+          cmp fonts/OFL.txt "$app/Resources/compliance/OFL.txt"
           out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater
           test -s Field-live.png
+      - name: Compare published and candidate default Demo packages on the hosted Mac
+        if: github.head_ref == 'rust/gpui' || github.ref == 'refs/heads/rust/gpui'
+        run: |
+          system_profiler SPDisplaysDataType
+          curl -fLsS https://github.com/mixxorz/Field/releases/download/test-2026-12-21-0c7f4c2a1bcb/Field-universal.zip -o baseline.zip
+          echo '88c5732840463023e220d790c1b39c1893e23c8378511d4082257f855e0c836c  baseline.zip' | shasum -a 256 -c -
+          ditto -x -k baseline.zip original
+          python3 fixtures/mac.py
