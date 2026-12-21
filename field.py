@@ -1114,9 +1114,22 @@ class Field(QWidget):
                 for _ in range(count):
                     t, x, bad, seq = self.pending.get_nowait()
                     if bad or seq != self.expected + 1:
+                        # Count missing packets once. Callback timestamps also
+                        # include any extra time lost during a driver stall.
+                        elapsed = (seq - self.expected) * self.engine.packet
+                        if self.packetTime is not None:
+                            elapsed = max(
+                                elapsed, round((t - self.packetTime) * self.rate)
+                            )
+                        lost = (
+                            elapsed if bad or seq <= self.expected else elapsed - len(x)
+                        )
                         if self.status.text() != "Input gap":
-                            self.gap(t, "Input discontinuity")
+                            self.gap(t, "Input discontinuity", max(0, lost))
                             self.status.setText("Input gap")
+                        elif lost > 0:
+                            self.skipAudio(lost)
+                    self.packetTime = max(t, self.packetTime or t)
                     if bad or seq <= self.expected:
                         self.expected = max(seq, self.expected)
                         continue
@@ -1139,21 +1152,40 @@ class Field(QWidget):
                 self.stop()
             self.warn(err)
 
-    def gap(self, t, reason):
+    def skipAudio(self, missing):
+        self.elapsedSamples += missing
+        self.gapUntil = self.elapsedSamples + 10 * self.rate
+        # Packetize holds the block after clipping. Those pending samples
+        # have advanced the clock but haven't reached the FFT.
+        held = len(self.engine.pending) if self.engine.over else 0
+        self.engine.spectrogram.gap(missing + held)
+
+    def gap(self, t, reason, missing=None):
         if self.log:
             self.log.event(max(self.last, t - 0.001), "GAP · " + reason)
-        self.seek.setValue(0)
-        self.newEngine()
+        self.skipAudio(self.engine.packet if missing is None else missing)
+        self.newEngine(recovering=True)
 
-    def newEngine(self):
+    def newEngine(self, *, recovering=False):
+        previous = self.engine if recovering else None
         self.engine = Engine(
-            self.rate, self.offset, self.specs[: self.count.currentIndex() + 1]
+            self.rate,
+            self.offset,
+            self.specs[: self.count.currentIndex() + 1],
+            spectrogram=previous.spectrogram if recovering else None,
         )
         self.engine.set_peak_hold(self.peakHold)
-        self.configureHistory()
+        if recovering:
+            # Re-prime measurements without replacing the visual timeline.
+            self.engine.clipped = previous.clipped
+        else:
+            self.elapsedSamples = self.gapUntil = 0
+            self.packetTime = None
+            self.configureHistory()
         self.reband()
 
     def consume(self, t, x):
+        self.elapsedSamples += len(x)
         average = self.avg.currentText()
         tail = None
         if len(x) != self.engine.n:
@@ -1162,9 +1194,9 @@ class Field(QWidget):
                 return
             x, tail = packet
         if self.engine.over and np.max(np.abs(x)) < 0.999:
-            latch = self.engine.clipped
-            self.gap(t, "Overload recovery")
-            self.engine.clipped = latch
+            if self.log:
+                self.log.event(max(self.last, t - 0.001), "GAP · Overload recovery")
+            self.newEngine(recovering=True)
         self.last = t
         self.engine.feed(x, average, None, tail=tail)
         if self.log and t >= self.logStart:
@@ -1244,14 +1276,19 @@ class Field(QWidget):
         if self.seek.value() and frames > prior:
             self.seek.setValue(self.seek.value() + frames - prior)
         self.lastTicks = frames
+        seconds = self.elapsedSamples // self.rate
         self.footer.setText(
-            "Synthetic input   ·   125 Hz + 1 kHz   ·   250 Hz – 8 kHz sweep"
-            if self.index is None
-            else ""
+            "Input gap · meters restarted"
+            if self.elapsedSamples < self.gapUntil
+            else (
+                "Synthetic input   ·   125 Hz + 1 kHz   ·   250 Hz – 8 kHz sweep"
+                if self.index is None
+                else ""
+            )
         )
         self.clock.setText(
             ("●   RECORDING     " if self.log else "")
-            + f"{e.ticks//36000:02}:{e.ticks//600%60:02}:{e.ticks//10%60:02}"
+            + f"{seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}"
         )
         self.rta.update()
         if (

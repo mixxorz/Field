@@ -88,7 +88,7 @@ class Meter:
 
 
 class Engine:
-    def __init__(self, rate, offset, specs):
+    def __init__(self, rate, offset, specs, *, spectrogram=None):
         if rate < 32000 or rate > 192000 or rate % 10:
             raise ValueError("Unsupported sample rate")
         self.rate = rate
@@ -114,7 +114,7 @@ class Engine:
         self.pending = np.empty(0)
         self.preview = {}
         self.over = False
-        self.spectrogram = Spectrogram(rate)
+        self.spectrogram = spectrogram if spectrogram is not None else Spectrogram(rate)
         self.size = 1 << 14  # Fixed FFT 14 at every input rate.
         self.filled = 0
         self.buffer = np.zeros(self.size)

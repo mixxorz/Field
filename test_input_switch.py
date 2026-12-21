@@ -296,6 +296,159 @@ class InputSwitch(unittest.TestCase):
         wait_input(w)
         self.assertFalse(w.isVisible())
 
+    def test_clip_and_input_gap_preserve_session_timeline(self):
+        from spectrogram import Spectrogram
+
+        w = self.w
+        w.run.click()
+        wait_input(w)
+        stream = self.driver.streams[-1]
+        cb = stream.args["callback"]
+        spec = w.engine.spectrogram
+        reference = Spectrogram(w.rate, spec.ppo)
+
+        def send_blocks(count, clip=False):
+            for _ in range(count):
+                block = tone()
+                if clip:
+                    block[100] = 1
+                reference.feed(block)
+                for x in np.split(block, 5):
+                    now = 10 + w.pending.sequence / 50
+                    cb(
+                        np.column_stack((np.zeros_like(x), x)),
+                        len(x),
+                        SimpleNamespace(currentTime=now, inputBufferAdcTime=now - 0.02),
+                        False,
+                    )
+                w.poll()
+
+        send_blocks(30)
+        send_blocks(1, clip=True)
+        self.assertEqual(w.clock.text(), "00:00:03")
+        self.assertTrue(w.overload.isVisible())
+        send_blocks(1)
+        self.assertEqual(w.clock.text(), "00:00:03")
+        self.assertIs(w.engine.spectrogram, spec)
+        self.assertTrue(w.engine.clipped)
+        self.assertEqual(w.engine.ticks, 1)
+        self.assertEqual(len(w.engine.calhistory), 1)
+        self.assertEqual(len(w.engine.meters[1].window.data), 1)
+        w.seek.setValue(5)
+        w.hold.click()
+        paused = w.water.frozen
+        self.assertIsNotNone(paused)
+        send_blocks(2, clip=True)
+        send_blocks(6)
+        self.assertIs(w.water.frozen, paused)
+        self.assertEqual(w.clock.text(), "00:00:04")
+        np.testing.assert_array_equal(spec.frames, reference.frames)
+        np.testing.assert_array_equal(spec.pending, reference.pending)
+        w.overload.click()
+        self.assertFalse(w.engine.clipped)
+        self.assertEqual(w.clock.text(), "00:00:04")
+
+        # The first good packet is already queued when the overflow is read.
+        cb(
+            np.zeros((960, 2)),
+            960,
+            SimpleNamespace(currentTime=14, inputBufferAdcTime=13.98),
+            True,
+        )
+        send_blocks(1)
+        self.assertEqual(w.status.text(), "LIVE")
+        self.assertIn("Input gap", w.footer.text())
+        self.assertEqual(w.clock.text(), "00:00:04")
+        self.assertIs(w.water.frozen, paused)
+        self.assertEqual(w.engine.ticks, 1)
+        self.assertTrue(np.isnan(spec.frames[-1]).all())
+        self.assertIs(w.engine.spectrogram, spec)
+        w.latest()
+        send_blocks(5)
+        self.assertTrue(np.isfinite(spec.frames[-1]).all())
+        self.assertTrue(np.isfinite(spec.frames[0]).all())
+        self.assertEqual(self.driver.streams, [stream])
+        self.assertTrue(w.isVisible())
+        w.resetBtn.click()
+        self.assertNotIn("Input gap", w.footer.text())
+        self.assertEqual(w.clock.text(), "00:00:00")
+        self.assertFalse(w.engine.spectrogram.frames)
+
+    def test_backlog_then_dropped_packets_and_restart(self):
+        from PySide6.QtCore import QPointF
+        from reports import read
+
+        w = self.w
+        w.run.click()
+        wait_input(w)
+        cb = self.driver.streams[-1].args["callback"]
+        data = np.column_stack((np.zeros(960), tone()[:960]))
+
+        def queue(count):
+            for _ in range(count):
+                now = 10 + w.pending.sequence / 50
+                cb(
+                    data,
+                    960,
+                    SimpleNamespace(currentTime=now, inputBufferAdcTime=now - 0.02),
+                    False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stall.field"
+            w.begin(path, "", "", "", 0)
+            spec = w.engine.spectrogram
+            queue(100)  # Two seconds buffered, nothing lost.
+            w.poll()
+            self.assertEqual(w.engine.ticks, 20)
+            self.assertEqual(w.elapsedSamples, 2 * w.rate)
+            queue(210)  # UI blocked beyond 160-packet capacity. Lose 1 s.
+            w.poll()
+            self.assertEqual(w.engine.ticks, 52)
+            self.assertEqual(w.pending.dropped, 310)
+            queue(40)
+            w.poll()
+            self.assertEqual(w.elapsedSamples, 7 * w.rate)
+            self.assertTrue(w.clock.text().endswith("00:00:07"))
+            self.assertEqual(w.engine.ticks, 8)
+            self.assertEqual(len(w.engine.calhistory), 8)
+            self.assertIs(w.engine.spectrogram, spec)
+            w.endlog()
+            rows = read(path)[1]
+            self.assertEqual(
+                [r[5] for r in rows if r[5]], ["GAP · Input discontinuity"]
+            )
+            self.assertEqual(sum(bool(r[1]) for r in rows), 60)
+
+        # The FFT window must lie entirely on one side of the missing second.
+        frames = np.asarray(spec.frames)
+        starts = np.arange(len(frames)) * spec.hop
+        missing = (starts < 62 * w.engine.n) & (starts + 16384 > 52 * w.engine.n)
+        np.testing.assert_array_equal(np.isnan(frames).all(axis=1), missing)
+        self.assertEqual(len(frames), 1 + (7 * w.rate - 16384) // spec.hop)
+        w.resize(1320, 900)
+        w.water.grab()
+        a = w.water.region()
+        for age, blank in [(0.1, False), (1.2, True), (2.5, False)]:
+            pos = QPointF(a.center().x(), a.bottom() - age * a.height() / 4)
+            self.assertEqual(w.water.sample(pos) is None, blank)
+            y = int((1 - age / 4) * len(w.water.rgb))
+            self.assertEqual(bool(np.all(w.water.rgb[y] == 0xFF343438)), blank)
+        # A stalled callback can also report extra time without a sequence skip.
+        w.pending.arrived -= 0.6
+        queue(6)
+        w.poll()
+        self.assertGreaterEqual(w.elapsedSamples, round(7.7 * w.rate))
+        self.assertEqual(w.engine.ticks, 1)
+        self.assertTrue(np.isnan(spec.frames[-1]).all())
+        w.run.click()
+        wait_input(w)
+        w.run.click()
+        wait_input(w)
+        self.assertEqual(w.clock.text(), "00:00:00")
+        self.assertFalse(w.engine.spectrogram.frames)
+        self.assertIsNot(w.engine.spectrogram, spec)
+
     def test_calibration_uses_samples_and_rejects_gaps(self):
         w = self.w
         w.run.click()
