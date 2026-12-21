@@ -138,12 +138,18 @@ if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Passive upgrade shortcu
 Run-Installer /x $msi
 if ($env:GITHUB_HEAD_REF -eq 'rust/gpui' -or $env:GITHUB_REF -eq 'refs/heads/rust/gpui') {
     $old = "$pwd\old-field.msi"
-    Invoke-WebRequest -Uri 'https://github.com/mixxorz/Field/releases/download/test-2026-12-21-0c7f4c2a1bcb/Field-x64.msi' -OutFile $old
-    if ((Get-FileHash $old).Hash -ne 'e3beac3d80ac33f05157d970b569ba1688bbfb4333ead829ea0e9d48d8222750') {throw 'Baseline digest mismatch'}
+    Invoke-WebRequest -Uri 'https://github.com/mixxorz/Field/releases/download/nightly-2026-12-22/Field-x64.msi' -OutFile $old
+    if ((Get-FileHash $old).Hash -ne '9e83407720a85b13bc5c6c0ee5ab4ac1783ff8f13f3f7705632583641704412e') {throw 'Baseline digest mismatch'}
+    python -m pip install --only-binary=:all: --require-hashes -r fixtures/profile.txt
+    if ($LASTEXITCODE) {throw 'Performance sampler dependency'}
     Run-Installer /i $old
+    python fixtures/packages.py original "$path\Field.exe"
+    if ($LASTEXITCODE) {throw 'Nightly measurement'}
     Write-Host "Previous installed bytes: $((Get-ChildItem $path -Recurse -File | Measure-Object Length -Sum).Sum)"
     Run-Installer /i $msi -Passive
     if ((Test-Path "$path\_internal") -or (Test-Path $asioLink)) {throw 'Legacy runtime remains'}
+    python fixtures/packages.py out "$path\Field.exe"
+    if ($LASTEXITCODE) {throw 'Candidate measurement'}
     if (Test-Path prior-live.png) {Move-Item prior-live.png first-live.png}
     Test-Launch
     Run-Installer /x $msi

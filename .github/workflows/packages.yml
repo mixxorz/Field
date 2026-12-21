@@ -154,7 +154,9 @@ jobs:
         if: github.head_ref == 'rust/gpui' || github.ref == 'refs/heads/rust/gpui'
         run: |
           system_profiler SPDisplaysDataType
-          curl -fLsS https://github.com/mixxorz/Field/releases/download/test-2026-12-21-0c7f4c2a1bcb/Field-universal.zip -o baseline.zip
-          echo '88c5732840463023e220d790c1b39c1893e23c8378511d4082257f855e0c836c  baseline.zip' | shasum -a 256 -c -
+          curl -fLsS https://github.com/mixxorz/Field/releases/download/nightly-2026-12-22/Field-universal.zip -o baseline.zip
+          echo '7e34f4434929cf0874299797d2e265f2ad24391b162386fa70afd9e916451cf9  baseline.zip' | shasum -a 256 -c -
           ditto -x -k baseline.zip original
-          python3 fixtures/mac.py
+          python3 -m venv "$RUNNER_TEMP/perf"
+          "$RUNNER_TEMP/perf/bin/python" -m pip install --only-binary=:all: --require-hashes -r fixtures/profile.txt
+          "$RUNNER_TEMP/perf/bin/python" fixtures/packages.py
