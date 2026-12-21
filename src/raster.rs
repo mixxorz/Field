@@ -147,6 +147,14 @@ impl Raster {
         } else {
             h.seq.saturating_sub(self.back)
         };
+        let span = seconds * 25;
+        // The endpoint can remain fixed while the oldest rewound row
+        // falls out of the ring. Only a paused snapshot owns those samples.
+        let count = self
+            .frozen
+            .as_ref()
+            .map_or_else(|| h.rows.len().saturating_sub(self.back), Vec::len)
+            .min(span + 1);
         let key = (w, height, seconds, lo, hi, h.ppo, h.rate);
         if self.key != Some(key) {
             self.key = Some(key);
@@ -165,25 +173,46 @@ impl Raster {
                     )
                 })
                 .collect()
-        } else if self.end == seq && self.image.is_some() {
+        } else if self.end == seq && self.rows.len() == count && self.image.is_some() {
             return None;
         }
+        let advance = seq.saturating_sub(self.end);
         self.end = seq;
-        let span = seconds * 25;
-        self.rows = if let Some(f) = &self.frozen {
-            f.iter().take(span + 1).cloned().collect()
+        if let Some(f) = &self.frozen {
+            self.rows = f.iter().take(span + 1).cloned().collect();
+        } else if advance > 0
+            && advance < count
+            && self.rows.len() >= count - advance
+            && Arc::ptr_eq(
+                &self.rows[0],
+                &h.rows[h.rows.len() - self.back - advance - 1],
+            )
+        {
+            // Normal scrolling leaves the prior samples in order. Move their
+            // handles instead of cloning and dropping up to 7,501 Arcs.
+            self.rows.truncate(count - advance);
+            self.rows
+                .extend(h.rows.iter().rev().skip(self.back).take(advance).cloned());
+            self.rows.rotate_right(advance);
         } else {
-            h.rows
+            self.rows = h
+                .rows
                 .iter()
                 .rev()
                 .skip(self.back)
-                .take(span + 1)
+                .take(count)
                 .cloned()
-                .collect()
-        };
-        self.bins = (0..self.rows.len())
-            .map(|i| (i * height).saturating_sub(1) / span)
-            .collect();
+                .collect();
+        }
+        self.bins.clear();
+        self.bins
+            .extend((0..self.rows.len()).map(|i| (i * height).saturating_sub(1) / span));
+        // When a screen row combines multiple samples, advancing one sample
+        // shifts every group boundary. Do not retain thousands of obsolete
+        // full-width projections until the history ring wraps.
+        if span >= 2 * height {
+            self.projected.clear();
+        }
         let mut anchors = vec![];
         let mut i = 0;
         while i < self.rows.len() {

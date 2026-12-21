@@ -376,3 +376,46 @@ fn scrolling_cache_matches_fresh_draw_and_reuses_static_textures() {
     assert!(std::sync::Arc::ptr_eq(&old, r.image.as_ref().unwrap()));
     assert_eq!(r.sample(&h, 0.5, 1.).unwrap().2, -110.);
 }
+
+#[test]
+fn compressed_scroll_and_seek_match_uncached_pixels() {
+    let mut h = History::new(48000, 24);
+    let mut r = Raster::default();
+    for i in 0..7501 {
+        let mut row = vec![-100.; h.centers.len()];
+        let n = row.len();
+        row[(i * 7) % n] = -65. + (i % 35) as f32;
+        if i == 6000 {
+            row.clear()
+        }
+        h.rows.push_back(row.into());
+        h.seq += 1;
+    }
+    for (advance, back, seconds) in [
+        (0, 0, 300),
+        (1, 0, 300),
+        (2, 0, 300),
+        (1, 83, 300),
+        (4, 87, 300),
+        (0, 0, 300),
+        (2, 0, 4),
+        (2, 0, 300),
+        (0, 7499, 300),
+        (9, 0, 300),
+    ] {
+        for _ in 0..advance {
+            h.rows.pop_front();
+            h.rows.push_back(vec![-44.; h.centers.len()].into());
+            h.seq += 1;
+        }
+        r.back = back;
+        r.update(&h, 459, 92, seconds, -66, -30);
+        let mut fresh = Raster::default();
+        fresh.back = back;
+        fresh.update(&h, 459, 92, seconds, -66, -30);
+        assert!(r.image.as_ref().unwrap().as_bytes(0) == fresh.image.as_ref().unwrap().as_bytes(0));
+        for y in [0., 0.5, 0.99, 1.] {
+            assert_eq!(r.sample(&h, 0.44, y), fresh.sample(&h, 0.44, y))
+        }
+    }
+}
