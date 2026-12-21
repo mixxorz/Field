@@ -25,7 +25,7 @@ TRIPLE = (
 def instrument(tree):
     """Add identical paint timestamps to two throwaway source copies."""
     file = tree / "src/ui.rs"
-    text = file.read_text()
+    text = file.read_text(encoding="utf-8")
 
     def edit(old, new):
         nonlocal text
@@ -95,8 +95,8 @@ def instrument(tree):
         TRACE.with(|out| writeln!(out.borrow_mut(),"{stamp} {samples} {seq} {raster} {draw} {total} {image_us} {}",w.scale_factor()).unwrap());
     }""",
     )
-    file.write_text(text)
-    with (tree / "src/live.rs").open("a") as out:
+    file.write_text(text, encoding="utf-8")
+    with (tree / "src/live.rs").open("a", encoding="utf-8") as out:
         out.write(
             "\nimpl Live { pub fn start_profile_clock(&mut self) { self.started=Instant::now(); self.origin=crate::report::now(); }}\n"
         )
@@ -175,7 +175,7 @@ def run(name, exe, span, live, tmp):
         process.wait(timeout=10)
     rows = [
         list(map(float, r.split()))
-        for r in log.read_text().splitlines()
+        for r in log.read_text(encoding="ascii").splitlines()
         if len(r.split()) == 8
     ]
     data = [r for r in rows if start <= r[0] < end]
