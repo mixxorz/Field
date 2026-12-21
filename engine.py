@@ -121,6 +121,7 @@ class Engine:
         self.hann = np.hanning(self.size)
         self.freq = np.fft.rfftfreq(self.size, 1 / self.rate)
         self.normalization = 2 / (self.size * np.sum(self.hann**2))
+        self.hold_samples = 0
         self.bands(24)
 
     def bands(self, b):
@@ -135,6 +136,14 @@ class Engine:
         edges = np.r_[self.centers, self.centers[-1] * 2 ** (1 / b)] * 2 ** (-0.5 / b)
         self.bounds = edges * self.size / self.rate + 0.5
         self.avg = None
+        self.clear_peaks()
+
+    def clear_peaks(self):
+        self.peaks = self.hold_remaining = None
+
+    def set_peak_hold(self, seconds):
+        self.hold_samples = round(seconds * self.rate)
+        self.clear_peaks()
 
     def packetize(self, x, average, correction):
         """Return one complete measurement block and its unprocessed FFT tail."""
@@ -221,9 +230,26 @@ class Engine:
                 )
             ),
         )
+        self.update_rta(bands, n, average)
+
+    def update_rta(self, bands, n, average):
+        """Track raw band power and smooth the live trace on the sample clock."""
+        if self.hold_samples:
+            if self.peaks is None:
+                self.peaks = bands.copy()
+                self.hold_remaining = np.full(len(bands), self.hold_samples)
+            else:
+                # Only the portion of this hop after expiry decays, at 20 dB/s.
+                decay = np.maximum(0, n - self.hold_remaining)
+                self.peaks *= 10.0 ** (-2 * decay / self.rate)
+                refresh = bands >= self.peaks
+                self.hold_remaining = np.where(
+                    refresh, self.hold_samples, np.maximum(0, self.hold_remaining - n)
+                )
+                np.maximum(self.peaks, bands, out=self.peaks)
         k = (
             0
             if average == "None"
-            else np.exp(-n / (self.rate * {"Fast": 0.25, "Slow": 1.5}[average]))
+            else np.exp(-n / (self.rate * {"Fast": 0.125, "Slow": 1.0}[average]))
         )
         self.avg = bands if self.avg is None else k * self.avg + (1 - k) * bands

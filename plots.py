@@ -200,8 +200,8 @@ class Plot(QWidget):
 
         if e.avg is not None:
             v = db(e.avg) + cal
+            edges = np.r_[0, (x[1:] + x[:-1]) / 2, w]
             if o["Style"] == "Bars":
-                edges = np.r_[0, (x[1:] + x[:-1]) / 2, w]
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(orange))
                 bars = [
@@ -213,6 +213,17 @@ class Plot(QWidget):
                     p.drawRects(bars)
             else:
                 trace(f, v, orange)
+            if e.peaks is not None:
+                p.setRenderHint(QPainter.Antialiasing, False)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#95dbef"))
+                caps = [
+                    QRectF(l, j - 1, max(1, r - l - 1), 2)
+                    for l, r, j in zip(edges, edges[1:], y(db(e.peaks) + cal))
+                    if 0 <= j < h
+                ]
+                if caps:
+                    p.drawRects(caps)
         p.restore()
         grid = QRectF(0, 0, w, h)
         if a.cursor is not None and 0 <= a.cursor <= 1 and e.avg is not None:
