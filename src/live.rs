@@ -198,6 +198,16 @@ impl Live {
         self.reset();
         self.prefs.save()
     }
+    pub fn set_slot(&mut self, slot: usize, value: Slot) -> Result<()> {
+        ensure!(!self.locked(), "End recording first");
+        ensure!(slot < self.e.slots.len(), "Meter unavailable");
+        if self.e.slots[slot] != value {
+            self.prefs.data["slots"][slot] = json!(value);
+            self.e.slots[slot] = value;
+            self.e.meters[slot] = Meter::default();
+        }
+        Ok(())
+    }
     pub fn reset(&mut self) {
         if self.locked() {
             return;

@@ -248,7 +248,7 @@ impl Report {
         self.series.clear();
         for (k, label) in self.meta["labels"].as_array().unwrap().iter().enumerate() {
             let mut s = Series {
-                name: format!("{}  ({})", val(label), val(&self.meta["units"][k])),
+                name: format!("{} ({})", val(label), val(&self.meta["units"][k])),
                 summary: "No valid samples".into(),
                 low: 0.,
                 high: 1.,

@@ -288,7 +288,10 @@ impl Ui {
                 return self.action("save", w, cx);
             }
         }
-        if k.key == "tab" && !self.fields.is_empty() {
+        if k.key == "tab"
+            && !self.fields.is_empty()
+            && (self.panel != "cal" || matches!(self.choice, 2 | 3))
+        {
             self.edit = Some(self.edit.map(|v| (v + 1) % self.fields.len()).unwrap_or(0));
             if self.panel == "meter" && self.edit.unwrap() < 2 {
                 self.edit = Some(2)
@@ -327,12 +330,13 @@ impl Ui {
                 f.clear()
             }
             let number = !matches!(self.panel.as_str(), "finish" | "note");
+            let capacity = if number { 15usize } else { 100 };
             f.extend(
                 text.chars()
                     .filter(|c| {
                         !c.is_control() && (!number || c.is_ascii_digit() || matches!(c, '-' | '.'))
                     })
-                    .take(100usize.saturating_sub(f.chars().count())),
+                    .take(capacity.saturating_sub(f.chars().count())),
             )
         }
         self.replace = false;
@@ -388,10 +392,7 @@ impl Ui {
                     };
                     self.l.prefs.data["levelColors"][key] = pair
                 }
-                if self.l.e.slots[self.slot] != s {
-                    self.l.prefs.data["slots"][self.slot] = json!(s);
-                    self.l.reset()
-                }
+                self.l.set_slot(self.slot, s)?;
             }
             "note" => {
                 if let Some(log) = &mut self.l.log {
@@ -598,7 +599,13 @@ impl Ui {
                 self.scroll = (self.scroll + if self.panel == "report" { 3 } else { 10 })
                     .min(self.max_scroll())
             }
-            "method" => self.choice = (self.choice + 1) % 5,
+            "method" => {
+                self.choice = (self.choice + 1) % CAL.len();
+                self.edit = None;
+                if self.choice == 3 {
+                    self.fields[0] = self.l.e.offset.unwrap_or(120.).to_string()
+                }
+            }
             "response" | "weight" => {
                 let (i, opts) = if id == "response" {
                     (0, &MODES[..])
@@ -731,10 +738,18 @@ impl Ui {
         let active = self.edit == Some(i);
         let text = &self.fields[i];
         let n = (w / 8.) as usize;
-        let s = text
-            .chars()
-            .skip(text.chars().count().saturating_sub(n.saturating_sub(2)))
-            .collect::<String>();
+        // Keep the sign and integer digits visible for migrated full-precision
+        // offsets. Only scroll to the end while typing free-form metadata.
+        let room = n.saturating_sub(2);
+        let s = if matches!(self.panel.as_str(), "finish" | "note") {
+            text.chars()
+                .skip(text.chars().count().saturating_sub(room))
+                .collect::<String>()
+        } else if text.len() > room {
+            short(text, room)
+        } else {
+            text.clone()
+        };
         f.btn(
             x,
             y,
@@ -950,22 +965,38 @@ impl Ui {
             }
             "cal" => {
                 option(f, 0, "Method", "method", CAL[self.choice]);
-                input(f, 1, "Reference or offset (dB)", 0);
+                match self.choice {
+                    2 => input(f, 1, "Reference A Slow (dB SPL)", 0),
+                    3 => input(f, 1, "Manual offset (dB)", 0),
+                    _ => {}
+                }
                 let [z, a] = self.l.e.levels();
-                label(f, 3, &format!("Z Slow {z:.1}    A Slow {a:.1} dBFS"));
-                let spread = self.l.e.spread(0);
-                label(
-                    f,
-                    4,
-                    &if self.l.e.ticks < 50 {
-                        "Waiting for five seconds".into()
-                    } else {
-                        format!(
-                            "Z range {spread:.2} dB    /    A with offset {:.1}",
-                            a + self.fields[0].parse::<f64>().unwrap_or_default()
-                        )
-                    },
-                );
+                if !self.l.running || self.l.e.ticks == 0 {
+                    label(f, 3, "Start input first for live readings");
+                } else {
+                    label(f, 3, &format!("Z Slow {z:.1}    A Slow {a:.1} dBFS"));
+                    let v = self.fields[0].parse::<f64>().ok();
+                    let preview = match self.choice {
+                        4 => "Return to uncalibrated dBFS".into(),
+                        3 => v
+                            .map(|offset| format!("A Slow {:.1} dB SPL with offset", a + offset))
+                            .unwrap_or_default(),
+                        _ if self.l.e.ticks < 50 => "Waiting for five seconds".into(),
+                        i => {
+                            let spread = self.l.e.spread(usize::from(i == 2));
+                            let (unit, offset) = match i {
+                                2 => ("A", v.map(|value| value - a)),
+                                1 => ("Z", Some(114. - z)),
+                                _ => ("Z", Some(94. - z)),
+                            };
+                            let offset = offset
+                                .map(|value| format!("    /    Offset {value:+.2} dB"))
+                                .unwrap_or_default();
+                            format!("{unit} range {spread:.2} dB{offset}")
+                        }
+                    };
+                    label(f, 4, &preview);
+                }
                 label(
                     f,
                     6,

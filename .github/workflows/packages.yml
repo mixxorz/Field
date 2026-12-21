@@ -63,6 +63,15 @@ jobs:
       - if: runner.os == 'Windows'
         run: ./packaging_src/windows.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        with:
+          name: Smoke-Windows
+          path: |
+            Field-live.png
+            Field-spectrogram.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Field-${{ matrix.name }}
           path: |
@@ -119,6 +128,15 @@ jobs:
           cmp fonts/OFL.txt "$app/Resources/compliance/OFL.txt"
           out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater
           test -s Field-live.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'pull_request'
+        with:
+          name: Smoke-${{ matrix.runner }}
+          path: |
+            Field-live.png
+            Field-spectrogram.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Compare published and candidate default Demo packages on the hosted Mac
         if: github.head_ref == 'rust/gpui' || github.ref == 'refs/heads/rust/gpui'
         run: |

@@ -1,31 +1,46 @@
-# Field live timing
+# Field 0.8 port measurements
 
-This is a software timing test, not a microphone-to-screen latency measurement. Run `QT_QPA_PLATFORM=offscreen python profile_live.py` in a clean Python 3.12 environment with Field dependencies. Repeat with `--none` to disable temporal averaging. Field uses a fixed FFT 14 at every sample rate with 1/24-octave banding by default. At 48 kHz this is a 16,384-sample Hann window, about 341 ms, with 2.93 Hz bin spacing.
+## Controlled Linux replay
 
-The harness clicks Start in a 1320 × 900 split view with three meters. A paced producer thread supplies 48 kHz mono data through the real callback, replacing the driver. It prefills the history ring with synthetic rows and runs five seconds of audio. It counts distinct RTA data painted during seconds 1–5, times the first numeric A Slow label paint after an impulse at 1.101 s and the first RTA paint at half the input tone power after a 1 kHz onset at 2.001 s. These onsets are deliberately just past a block boundary. One Linux offscreen run per case, rounded to milliseconds.
+The software-rendered GPUI run is slower than Qt. On a subsequent 6 s live Split sample at four seconds, per-thread /proc CPU ticks for Mesa llvmpipe workers were 1,309 of 1,474 at 1× and 2,098 of 2,196 at 2×. Both programs ran under Xvfb. GPUI used Vulkan on the CPU (lavapipe). This host's CPU quota was four cores. This is a useful software-rendering stress case. It cannot predict Apple Silicon, Metal, Direct3D, or physical audio latency.
 
-| History | Averaging | Fresh paints/s | p95 interval (ms) | Impulse to meter (ms) | Tone to half power (ms) |
-|---|---|---:|---:|---:|---:|
-| 4 s | Fast | 50 | 22 | 26 | 367 |
-| 4 s | None | 50 | 23 | 21 | 184 |
-| 300 s | Fast | 50 | 25 | 27 | 365 |
-| 300 s | None | 49.5 | 25 | 26 | 187 |
+Field 78ceb1138e03ff9e1efd210bd57c6b6b5762cddf packaged with its PyInstaller spec vs Cargo release mode from the port, with temporary instrumentation in both. The measurements precede final packaging, calibration preview and test-only changes. Both replayed identical 48 kHz mono f64 samples at 20 ms intervals with the 7,501-row history prefilled. 960 × 540 logical pixels, Split, three meters, RTA 1/24 Fast, FFT 14, spectrogram 48 points/octave, 40 ms hop, −66 to −30 dBFS. Idle is stopped with history. Logging adds the streaming .field writer. Each case ran once with two seconds of warmup and about six seconds sampled. Timings include lightweight trace I/O, with a line-buffered Qt trace and a reopened GPUI trace. Small differences may be noise.
 
-## Where the time goes
+CPU is process-tree CPU time divided by wall time (one core = 100%), RSS is maximum sampled MiB over that tree at 100 ms intervals. There is no persistent audio child in Demo. X server costs are outside these values. No separate GPU-memory counter was available. Fresh/s counts paint entries seeing new audio. Rows/s counts distinct latest spectral sequences painted, even when more were computed. Timing pairs are median and 95th percentile in ms. Age measures from the most recent processed packet deadline to paint entry. It excludes presentation, physical I/O, detector dynamics and FFT windowing. A low age can coexist with long intervals between paints. No GAP markers were recorded in any logging case. Simulated replay cannot measure driver overflows.
 
-* The callback requests 20 ms packets and the host’s low latency setting with a fallback to the host default. The bounded queue covers 3.2 s. The UI checks every 10 ms and skips empty ticks. All four runs completed all 50 measurement blocks.
-* With Fast averaging, the p95 time from packet end to processing completion was 6.4 ms with 4 s history and 10.7 ms with 300 s. Per-packet analysis p95 was 1.57 and 1.49 ms respectively. Spectrogram paint p95 increased from 6.91 to 20.41 ms. These historical figures used a 16,384-sample spectrogram FFT and 80 ms hop. The weighted spectrogram now uses 40 ms.
-* RTA averaging uses elapsed sample time. Fast and Slow meter previews start from the last committed filter state and never advance logging or Leq. The 100 ms overload recovery decision remains intact.
-* The producer models no device buffering or output path. Host settings are requests, not guarantees. Verify with a physical loopback and high-speed camera on the target Mac and Windows systems. Check for input overflows under CPU load and at high sample rates, and compare the same audio with logging on and off.
+| App | Mode | DPR | History s | CPU % | RSS MiB | Fresh/s | Rows/s | Frame ms | Age ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qt | idle | 1 | 4 | 0.0 | 193.2 | — | — | — | — |
+| GPUI | idle | 1 | 4 | 1.3 | 165.1 | — | — | — | — |
+| Qt | idle | 1 | 300 | 0.0 | 193.7 | — | — | — | — |
+| GPUI | idle | 1 | 300 | 0.7 | 165.0 | — | — | — | — |
+| Qt | live | 1 | 4 | 23.6 | 195.7 | 48.4 | 24.9 | 20.0 / 21.8 | 7.4 / 11.0 |
+| GPUI | live | 1 | 4 | 236.8 | 167.1 | 45.0 | 24.6 | 16.0 / 32.0 | 11.6 / 19.6 |
+| Qt | live | 1 | 300 | 37.4 | 216.6 | 48.8 | 25.1 | 20.0 / 21.7 | 11.9 / 20.6 |
+| GPUI | live | 1 | 300 | 201.1 | 207.4 | 36.3 | 24.4 | 32.0 / 32.0 | 16.4 / 20.4 |
+| Qt | logging | 1 | 4 | 20.2 | 196.0 | 46.8 | 24.9 | 20.0 / 39.9 | 2.0 / 4.4 |
+| GPUI | logging | 1 | 4 | 228.2 | 166.1 | 43.4 | 24.3 | 16.0 / 33.0 | 13.6 / 21.6 |
+| Qt | logging | 1 | 300 | 39.5 | 217.7 | 47.5 | 24.5 | 20.0 / 22.2 | 17.9 / 20.4 |
+| GPUI | logging | 1 | 300 | 204.1 | 206.5 | 36.9 | 24.2 | 32.0 / 32.5 | 13.5 / 25.5 |
+| Qt | idle | 2 | 4 | 0.0 | 202.4 | — | — | — | — |
+| GPUI | idle | 2 | 4 | 0.7 | 208.0 | — | — | — | — |
+| Qt | idle | 2 | 300 | 0.0 | 203.2 | — | — | — | — |
+| GPUI | idle | 2 | 300 | 0.8 | 207.4 | — | — | — | — |
+| Qt | live | 2 | 4 | 26.5 | 207.1 | 48.6 | 25.0 | 20.0 / 22.1 | 13.6 / 19.0 |
+| GPUI | live | 2 | 4 | 354.5 | 226.7 | 15.7 | 15.7 | 64.0 / 93.8 | 16.1 / 24.1 |
+| Qt | live | 2 | 300 | 46.7 | 219.2 | 47.8 | 24.7 | 20.1 / 23.2 | 16.8 / 18.6 |
+| GPUI | live | 2 | 300 | 340.7 | 297.6 | 14.2 | 14.2 | 64.0 / 105.9 | 14.6 / 25.1 |
+| Qt | logging | 2 | 4 | 27.1 | 207.2 | 47.3 | 24.2 | 20.0 / 21.8 | 9.5 / 20.0 |
+| GPUI | logging | 2 | 4 | 369.3 | 225.3 | 17.2 | 17.2 | 62.6 / 64.1 | 15.0 / 23.0 |
+| Qt | logging | 2 | 300 | 42.3 | 219.1 | 47.8 | 24.5 | 20.0 / 21.7 | 12.4 / 13.7 |
+| GPUI | logging | 2 | 300 | 351.3 | 294.9 | 14.9 | 14.9 | 64.0 / 80.0 | 13.7 / 25.7 |
 
-### Compare CPU across views
+## Repeating the comparison
 
-Run `python profile_views.py` on an otherwise idle desktop, or set
-`QT_QPA_PLATFORM=offscreen` for a separate headless comparison. Use the same
-script, platform plugin and dependencies on both revisions. The harness runs
-Field with synthetic input, including prefilled 300-second history, demo and
-logging cases. Each sample measures process CPU time divided by wall time over
-2.4 seconds after warm-up. As in Activity Monitor, 100% means one logical core.
-This excludes WindowServer and cannot measure physical input latency. Compare
-fresh paints per second and analysis ticks alongside CPU. Repeat short samples
-before drawing conclusions about small differences.
+Use a disposable directory with base/ containing an archive of the reference commit and new/ containing the current tree. Install the old app's dependencies and PyInstaller into a scratch environment. With that interpreter run `python new/fixtures/bench.py prepare` from the parent. This rewrites only the scratch copies and creates loop and rows. In base/ run `pyinstaller --clean --noconfirm Field.spec`. In new/ run `cargo build --release --locked` and `cp target/release/field field`. Run `python new/fixtures/bench.py` from the parent under an isolated X11 display at least 1920 × 1080. Check the actual driver and CPU quota before comparing machines. The last output field for active runs is the count of GAP markers.
+
+On hosted Macs fixtures/mac.py separately samples the untouched public 13.28.46583 package and the new packaged candidate with default Demo. The old published binary predates the clip recovery fix. The script measures the main process after discovery. It is a supplementary package check and does not prefill the ring or replay identical PCM. Use physical loopback, a presentation timestamp or high-speed camera, and the real driver at the target buffer size to measure input-to-screen latency and hardware dropouts.
+
+## Numeric checks
+
+The old checkout passed its 77 tests. The Rust tests replay seeded tone-plus-noise data from fixtures/reference.py across 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz. Maximum absolute differences here were 2.48e−11 for final meter values, 1.31e−17 for averaged and peak RTA powers, 1.14e−13 Hz for spectrogram frequencies and 1.43e−14 dB for the last row. The assertions allow 1e−6 for meter values, 1e−12 for linear power, 1e−10 Hz for centers and 2e−5 dB for stored f32 rows, allowing for platform math and float rounding well below display precision. These are digital comparisons only.

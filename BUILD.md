@@ -1,37 +1,35 @@
-# Building Field 0.7 locally
+# Building Field 0.8
 
-The Python source and optional Field.pyz run with the dependencies in requirements.txt. These instructions build for one host architecture. For the Universal 2 and MSI workflow see NIGHTLY.md. Host builds need CPython 3.12 with pip and venv. Native checks need an interactive desktop, or an offscreen Qt plugin for headless smoke checks. Use a new working folder to avoid replacing prior build outputs.
+Use stable Rust with edition 2024 support, Cargo.lock and a platform compiler. Development used Rust 1.100.1. GPUI Kit is pinned to 0.6.1. As in Advanced Show Control, the package uses a static Windows CRT and joins two native builds on Mac. Field targets macOS 14.0 and has its own installer, updater and data paths.
 
-## Windows 10/11 x64
+## Local run
 
-Extract to a short path. In Command Prompt at the folder with field.py run
+Use `cargo build --locked --release`, then run `target/release/field --demo`. Windows adds .exe. Linux development requires a graphical session, Vulkan, X11 or Wayland, fonts and PortAudio. See .github/workflows/ci.yml for Ubuntu packages. The native packages place libportaudio.2.dylib on Mac or portaudio.dll and FieldASIO.dll on Windows beside the executable. Without these, only synthetic input is available. No Python or Qt is needed to run the application.
 
-    py -3.12 -m venv .build
-    .build\Scripts\python.exe native_build.py
+* With no arguments, select an input and channel, then Start or Record. `--demo` starts synthetic input. `--spectrogram` selects that tab.
+* `--smoke` uses disposable settings, starts Demo and checks history, raster, RTA and meters. Run in a scratch folder. Native Mac and Windows builds save Field-live.png and optionally Field-spectrogram.png. Add `--require-driver` for PortAudio enumeration, `--require-asio` for the Windows ASIO host and `--require-updater` for packaged build metadata. None opens a real microphone. The internal `--audio-worker` protocol uses child pipes for enumeration and single-channel capture.
+* `cargo test --locked` covers measurements, recovery, settings migration, reports, raster and update checks. Use `python3 -m unittest test_plan` for publishing gates, `python3 generate_osm.py --check` with C++17 for coefficient reproduction and `python3 fixtures/alsa.py target/release/field` on a disposable Linux host with ALSA file support for actual PortAudio capture. Python scripts are offline tools.
+* To rebuild the reference data, install the dependencies from a separate checkout of 78ceb1138e03ff9e1efd210bd57c6b6b5762cddf and run `PYTHONPATH=/path/to/that/checkout python fixtures/reference.py` from this checkout on Linux. It reads the former engine, QSettings and logger. Tests use stored data and need no interpreter. The old unit tests run against that old checkout only.
 
-Use dist\Field\Field.exe or extract the complete dist\Field-0.7-win_amd64.zip. Keep the _internal directory beside the executable.
+## Native packages
 
-## macOS 14 or newer
+Follow .github/workflows/packages.yml on clean disposable runners. Use Python 3.12 for build orchestration, Rust stable, CMake, Git and an exact clean revision. Run `python packaging_src/sources.py` once from a Git checkout after fetching locked crates. Retain out including dependency notices for both platform builds. Set GITHUB_SHA to the full revision, VERSION to the three-component MSI version and TAG to the intended build identifier. For local checks use a private development tag. Run `python packaging_src/build.py`.
 
-Use a native Python for the intended architecture (arm64 or x86_64). In Terminal run
+* On Apple silicon with Xcode 26, install both Apple targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin`. Verify the extracted out/Field-universal.zip, deployment target of both slices, icon, notices and ad hoc signature using the verify-mac steps. No Developer ID or notarization.
+* On Windows x64 use Visual Studio C++ and install build-only PE inspection with `python -m pip install --require-hashes -r packaging_src/pefile.txt`. The payload is dist/Field. The WiX definition is packaging_src/installer.wxs. Use packaging_src/windows.ps1 only in disposable GitHub-hosted CI. It builds out/Field-x64.msi, installs and removes products and checks shortcuts. No Authenticode key.
+* Distribute matching source archives alongside packages. See NIGHTLY.md and legal/README.md. To rebuild a modified copy, commit changes locally and repeat the build with the new revision. The scheduler and main-branch publication gates are separate from PR tests.
 
-    python3.12 -m venv .build
-    .build/bin/python native_build.py
+## Port map against 78ceb11
 
-Open dist/Field.app. The local archive uses ditto to preserve the bundle layout. The microphone purpose string is included in Info.plist. No Developer ID signature or notarization is supplied. These scripts do not modify platform security settings.
+| Earlier behavior | Current implementation |
+|---|---|
+| field.py, controls, dialogs, input and recording locks | src/main.rs, src/ui.rs, src/ui/controls.rs, src/live.rs |
+| QSettings, host/device/channel/rate keys | src/settings.rs reads Field.ini, atomically replaces only Field.json |
+| Sounddevice, worker and Windows ASIO helper | src/audio.rs with PortAudio C ABI, per-stream child process, bounded queues and separate ASIO scan |
+| engine, spectrogram, OSM filter sections | src/dsp.rs, src/sections.json, generate_osm.py |
+| plots and interaction | src/raster.rs and src/ui.rs, native resolution, cached rows and GPUI texture presentation |
+| .field, reports and exports | src/report.rs and src/chart.rs |
+| Feed selection, signature checks and restart | src/update.rs, src/install.ps1 and src/install.sh |
+| Icons, version metadata, sources and installers | build.rs, icons, packaging_src and .github/workflows |
 
-## Verification procedure
-
-The script installs a SHA-256-locked set of runtime and packaging dependencies on each target OS. Then it checks dependencies, runs tests, freezes Field with PyInstaller, verifies the actual packaged entry point using --smoke --require-driver in a fresh folder, and archives only on success. Smoke opens the demo, checks PortAudio can initialize and enumerate devices, verifies FFT output, and captures a screenshot in dist. The script makes no release, repository or CI changes. Any existing authorized private runner can execute the commands in its own checkout. The .build environment should be created outside a synced/shared location. No signing secrets are needed.
-
-To check all three dependency sets from a separate machine, use Python 3.12 and run
-
-    python native_build.py --stage
-
-This downloads into wheelhouse, validates locked hashes, performs ZIP integrity checks and inspects the binary signatures of Qt's GUI plugin, PortAudio and PyInstaller's windowed bootloader. It cannot exercise native loading or microphone permissions. A fresh offline host can use a copied target wheelhouse by setting PIP_NO_INDEX=1 and PIP_FIND_LINKS to that directory before running the host script. The host's Python patch version, SDK and native linker can still affect binary output.
-
-## Remaining target checks
-
-On both operating systems test the packaged executable with an actual two-channel interface, microphone permission denial/recovery, safe disconnection and rescan, gain changes and a known SPL calibrator. Compare A Slow and both Leq windows with a reference instrument including the full 60-minute rollover, perform a sustained log and reopen it after restart. Check the PDF, CSV and PNG for clipping and time ranges. These physical and native-host checks remain open.
-
-For local Linux verification only, install the distribution PortAudio library, Qt platform dependencies, Python 3.12, requirements.txt and PyInstaller 6.22.3 in a venv. The host script uses the active environment on Linux. Run python check_alsa.py for an isolated stereo file-backed ALSA test. It uses an unpaced virtual input, not microphone hardware. See NOTICE.md before distributing any frozen output.
+The GPUI controls use click-to-cycle choices in forms and paginated input lists. The report uses an in-window panel. The rendering path still calculates spectral colors on CPU and uploads a composed image when it changes. A graphics adapter is required for GPUI.

@@ -228,3 +228,100 @@ fn leq_energy_minutes_and_expiry() {
         assert!(m.value.unwrap() < db(0.505))
     }
 }
+
+#[test]
+fn plot_choices_leave_measurements_intact() {
+    let mut l = crate::live::Live::new(Settings::new(json!({})), true);
+    assert_eq!(l.e.slots.len(), 3);
+    assert_eq!(l.e.history.ppo, 48);
+    assert_eq!(l.e.rta.hold, 0);
+    assert_eq!(l.prefs.data["rtaPeakDuration"], 1);
+    let x: Vec<_> = (0..960)
+        .map(|i| 0.08 * (TAU * i as f64 / 48.).sin())
+        .collect();
+    for _ in 0..50 {
+        l.e.packet(&x).unwrap();
+    }
+    let measured = l.e.meters[1].value;
+    let target = l.e.rta.centers.iter().position(|v| *v == 1000.).unwrap();
+    let avg = l.e.rta.avg[target];
+    assert_eq!(l.e.history.seq, 17);
+    for (i, p) in PPO.into_iter().enumerate() {
+        l.prefs.data["specPPO"] = json!(i);
+        l.configure(false);
+        assert_eq!(l.e.history.ppo, p);
+        assert_eq!(l.e.history.seq, if i == 0 { 17 } else { 0 });
+        assert_eq!(l.e.rta.avg[target], avg);
+        assert_eq!(l.e.ticks, 10);
+        assert_eq!(l.e.meters[1].value, measured)
+    }
+    l.prefs.data["rtaPeakHold"] = json!(1.0);
+    l.configure(false);
+    l.e.packet(&x).unwrap();
+    let peak = l.e.rta.peaks[target];
+    for _ in 0..50 {
+        l.e.packet(&[0.; 960]).unwrap();
+    }
+    assert!((l.e.rta.peaks[target] / peak - 1.).abs() < 0.001);
+    let before = l.e.rta.avg[target];
+    l.e.packet(&[0.; 960]).unwrap();
+    assert!((l.e.rta.avg[target] / before - (-0.02f64 / 0.125).exp()).abs() < 1e-8);
+    for _ in 1..50 {
+        l.e.packet(&[0.; 960]).unwrap();
+    }
+    assert!((db(l.e.rta.peaks[target] / peak) + 20.).abs() < 0.01);
+    let n = l.e.history.seq;
+    l.e.rta.band(12);
+    assert!(l.e.rta.peaks.is_empty());
+    assert_eq!(l.e.history.seq, n);
+}
+
+#[test]
+fn input_identity_and_recording_interlock() {
+    let mut l = crate::live::Live::new(Settings::new(json!({})), false);
+    let mut d = Device {
+        name: "ASIO / Fixture".into(),
+        index: 0,
+        rate: 48000,
+        channels: 128,
+        asio: true,
+    };
+    l.choose(d.clone(), Some(43)).unwrap();
+    l.calibrate(3, 116.5).unwrap();
+    l.choose(d.clone(), Some(127)).unwrap();
+    assert_eq!(l.e.offset, None);
+    l.choose(d.clone(), Some(43)).unwrap();
+    assert_eq!(l.e.offset, Some(116.5));
+    l.pending = true;
+    assert!(l.choose(Device::demo(), None).is_err());
+    assert!(l.calibrate(4, 0.).is_err());
+    l.stop();
+    d.rate = 96000;
+    l.choose(d.clone(), Some(43)).unwrap();
+    assert_eq!(l.e.offset, None);
+    d.rate = 48000;
+    l.devices = vec![d.clone(), d.clone()];
+    l.choose(d, Some(43)).unwrap();
+    assert_eq!(l.e.offset, None);
+}
+
+#[test]
+fn one_meter_edit_keeps_other_windows_and_history() {
+    let mut l = crate::live::Live::new(Settings::new(json!({})), true);
+    for _ in 0..50 {
+        l.e.packet(&[0.05; 960]).unwrap();
+    }
+    let before = l.e.history.seq;
+    let old = l.e.slots[1].clone();
+    l.set_slot(1, old.clone()).unwrap();
+    assert_eq!(l.e.meters[1].window.len(), 10);
+    let slot = Slot("Z".into(), "Fast".into(), 15);
+    l.set_slot(1, slot.clone()).unwrap();
+    assert_eq!(l.prefs.slots()[1], slot);
+    assert!(l.e.meters[1].value.is_none());
+    assert_eq!(l.e.meters[2].window.len(), 10);
+    assert_eq!(l.e.history.seq, before);
+    assert_eq!(l.e.elapsed, 48000);
+    l.pending = true;
+    assert!(l.set_slot(1, old).is_err());
+}
