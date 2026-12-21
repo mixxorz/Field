@@ -14,7 +14,7 @@ from PySide6.QtGui import *
 from engine import Engine, Meter, db
 from reports import Report, Log, title, colors, stamp, finalize
 from plots import Plot, HistoryPlot, orange, rta_range
-from spectrogram import DEFAULT_LEVELS, MAX_HISTORY
+from spectrogram import DEFAULT_LEVELS, MAX_HISTORY, frame_count
 
 from audio_input import AudioInput
 from update_ui import SoftwareUpdates
@@ -328,7 +328,7 @@ class Field(QWidget):
             self.opts["History s"] = defaults["History s"][0]
         lo, hi = old.get("Floor"), old.get("Ceiling")
         if not (type(lo) is int and type(hi) is int and -150 <= lo < hi <= 10):
-            lo, hi = DEFAULT_LEVELS
+            lo, hi = (-90, -20) if self.settings.contains("plot") else DEFAULT_LEVELS
         self.opts.update(Floor=lo, Ceiling=hi)
         if old != self.opts:
             self.put("plot", self.opts)
@@ -1650,7 +1650,7 @@ def main():
                 if "--require-driver" in sys.argv:
                     assert w.driverReady, "PortAudio discovery did not complete"
                 if "--spectrogram" in sys.argv:
-                    assert w.engine.spectrogram.sequence >= 51
+                    assert w.engine.spectrogram.sequence >= frame_count(4)
                     assert w.grab().save("Field-spectrogram.png")
                     w.mode.setCurrentIndex(0)
                     app.processEvents()

@@ -35,3 +35,9 @@ The same pinned [OSM chart sources](https://github.com/psmokotnin/osm/tree/1e08d
 The OSM grouping, timing, orientation and history described above remain. Field now defines its own two-bound transfer function instead of the 0.3 OSM-style thresholds. The fixed gradient runs from #0A0B11 to #FFFBDD. The dB position is clamp((sample − Floor) / (Ceiling − Floor), 0, 1). Only Floor and Ceiling are editable. Stored spectrum levels use a numerical silence guard at −160 dBFS, below the lowest selectable Floor of −150 dBFS. No audio or SPL metric is recalculated when adjusting the gradient.
 
 Field 0.7 uses a bounded 3,751-frame history. For compressed rows the cursor returns the peak frame for the selected band. The upstream files remain byte-identical.
+
+## Weighted spectrogram
+
+Field retains OSM’s frequency centers and orientation. Each 16,384-sample Hann transform advances by 40 ms. For the spectrogram only, Field squares the FFT magnitudes divided by the Hann coefficient sum. Normalized Gaussian weights in log2 frequency combine those powers before conversion to dBFS. At 48 points per octave the standard deviation is 2.25/192 octave. This is an empirical fit to numerical REW Fourier exports, not a specification of REW. At other densities the width scales in proportion to the point spacing. Levels can differ substantially from summed band power, especially for isolated high tones.
+
+The native-pixel renderer preserves measured maxima when points share a pixel, interpolates dB between anchors and applies the color scale last. The black-to-blue-to-red gradient uses rounded color stops based on a sampled Rainbow legend, with the lowest tenth fading to black. New profiles start at −66 and −30 dBFS. The five-minute ring stores up to 7,501 rows. No upstream files changed.

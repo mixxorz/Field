@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
 import field, plots
+from spectrogram import frame_count
 
 clock = time.perf_counter
 
@@ -86,7 +87,7 @@ def measure(history):
         wait_input(w)
         spec = w.engine.spectrogram
         rng = np.random.default_rng(4)
-        for _ in range(min(spec.frames.maxlen, history * 1000 // 80 + 1)):
+        for _ in range(min(spec.frames.maxlen, frame_count(history))):
             spec.frames.append(rng.uniform(-95, -20, len(spec.centers)).astype("f"))
         spec.sequence = len(spec.frames)
         app.processEvents()

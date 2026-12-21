@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import field
 from profile_live import Stream, wait_input
+from spectrogram import frame_count
 
 
 def wait(ms):
@@ -49,7 +50,7 @@ def bench(mode, history, source="fixture", logging=False):
             w.begin(tmp + "/test.field", "", "", "", 0)
         spec = w.engine.spectrogram
         rng = np.random.default_rng(1)
-        for _ in range(min(spec.frames.maxlen, history * 1000 // 80 + 1)):
+        for _ in range(min(spec.frames.maxlen, frame_count(history))):
             spec.frames.append(rng.uniform(-95, -20, len(spec.centers)).astype("f"))
         spec.sequence = len(spec.frames)
         w.display()
