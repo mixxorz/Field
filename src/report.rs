@@ -26,6 +26,7 @@ pub type Row = (f64, Vec<Option<f64>>, Vec<bool>, bool, Vec<usize>, String);
 pub struct Log {
     pub path: PathBuf,
     file: File,
+    pub columns: usize,
     pub meta: Value,
     pub alarm: Vec<usize>,
     pub last: f64,
@@ -38,15 +39,21 @@ fn line(file: &mut File, v: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 impl Log {
-    pub fn begin(folder: &Path, mut meta: Value, e: &Engine) -> Result<Self> {
+    pub fn begin(folder: &Path, mut meta: Value, e: &Engine, columns: usize) -> Result<Self> {
+        // Freeze the recording schema even when the live cards are rearranged.
+        ensure!(
+            (1..=e.slots.len()).contains(&columns),
+            "Invalid recording layout"
+        );
+        let slots = &e.slots[..columns];
         fs::create_dir_all(folder)?;
         meta["units"] = json!(
-            e.slots
+            slots
                 .iter()
                 .map(|s| s.units(e.offset.is_some()))
                 .collect::<Vec<_>>()
         );
-        meta["labels"] = json!(e.slots.iter().map(Slot::label).collect::<Vec<_>>());
+        meta["labels"] = json!(slots.iter().map(Slot::label).collect::<Vec<_>>());
         meta["version"] = json!(crate::VERSION);
         meta["rate"] = json!(e.rate);
         meta["offset"] = json!(e.offset);
@@ -68,6 +75,7 @@ impl Log {
             return Ok(Self {
                 path,
                 file,
+                columns,
                 meta,
                 alarm: vec![],
                 last: 0.,
@@ -79,7 +87,7 @@ impl Log {
         let mut values = vec![];
         let mut warm = vec![];
         self.alarm.clear();
-        for (i, (m, s)) in e.meters.iter().zip(&e.slots).enumerate() {
+        for (i, (m, s)) in e.meters.iter().zip(&e.slots).take(self.columns).enumerate() {
             let v = m.value.map(|v| (v * 1e5).round_ties_even() / 1e5);
             values.push(v);
             warm.push(s.1 == "Leq" && m.window.len() < s.2 * 600);

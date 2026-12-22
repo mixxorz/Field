@@ -28,7 +28,8 @@ pub struct Live {
     pub log: Option<Log>,
     pub finished: Option<PathBuf>,
     pub running: bool,
-    pub pending: bool,
+    // Snapshot the columns at Record, even while waiting for the first packet.
+    pub pending: Option<usize>,
     pub ready: [bool; 2],
     pub notices: Vec<String>,
     pub error: String,
@@ -58,7 +59,7 @@ impl Live {
             log: None,
             finished: None,
             running: false,
-            pending: false,
+            pending: None,
             ready: [false, !cfg!(windows)],
             notices: vec![],
             error: String::new(),
@@ -87,7 +88,7 @@ impl Live {
         self.dev.index < 0
     }
     pub fn locked(&self) -> bool {
-        self.pending || self.log.is_some()
+        self.pending.is_some() || self.log.is_some()
     }
     pub fn volatile(&self, d: &Device) -> bool {
         self.devices.iter().filter(|x| x.name == d.name).count() > 1
@@ -198,6 +199,14 @@ impl Live {
         self.reset();
         self.prefs.save()
     }
+    pub fn set_layout(&mut self, count: usize) -> Result<()> {
+        ensure!(
+            (1..=self.e.slots.len()).contains(&count),
+            "Invalid meter layout"
+        );
+        self.prefs.data["meterLayout"] = json!(count - 1);
+        Ok(())
+    }
     pub fn set_slot(&mut self, slot: usize, value: Slot) -> Result<()> {
         ensure!(!self.locked(), "End recording first");
         ensure!(slot < self.e.slots.len(), "Meter unavailable");
@@ -221,7 +230,13 @@ impl Live {
         if all {
             r.band(PPO[s.idx("band").min(5)])
         }
-        r.tau = [0.125, 1., 0.][s.idx("avg").min(2)];
+        let tau = [0.125, 1., 0.][s.idx("avg").min(2)];
+        let raw = s.data["rtaRawPeaks"] == true;
+        if raw != r.raw_peaks || (!raw && tau != r.tau) {
+            r.peaks.clear();
+        }
+        r.raw_peaks = raw;
+        r.tau = tau;
         let hold = s.data["rtaPeakHold"].as_f64().unwrap_or(0.);
         if all || r.hold != (hold * self.dev.rate as f64).round() as usize {
             r.hold(hold)
@@ -288,7 +303,7 @@ impl Live {
     pub fn stop(&mut self) {
         self.running = false;
         self.e.rta.peaks.clear();
-        self.pending = false;
+        self.pending = None;
         self.driver = None;
         if let Some(log) = self.log.take() {
             self.finished = Some(log.path.clone());
@@ -306,14 +321,17 @@ impl Live {
             self.start()
         }
         if !self.demo() && self.arrived.is_none() {
-            self.pending = true;
+            self.pending = Some(self.prefs.visible_meters());
             return Ok(());
         }
+        self.begin_log(self.prefs.visible_meters())
+    }
+    fn begin_log(&mut self, columns: usize) -> Result<()> {
         let limit = self.prefs.idx("alarm");
         let d = &self.dev;
         let meta = json!({"event":"","venue":"","operator":"","device":format!("{} / Ch {} / {} Hz",d.name,self.ch+1,d.rate),"channel":self.ch+1,"source":identity(d,self.ch),"cal":self.caltext(),"calibration":self.profile,"limit":(limit>0&&self.e.offset.is_some()).then_some(limit)});
         self.record_start = now();
-        let log = Log::begin(&sessions(), meta, &self.e)?;
+        let log = Log::begin(&sessions(), meta, &self.e, columns)?;
         self.prefs.data["lastSession"] = json!(log.path);
         self.log = Some(log);
         self.prefs.save()
@@ -345,9 +363,8 @@ impl Live {
             return Ok(());
         }
         self.arrived = Some(Instant::now());
-        if self.pending {
-            self.pending = false;
-            self.record()?
+        if let Some(columns) = self.pending.take() {
+            self.begin_log(columns)?
         }
         let x: Vec<_> = p.samples.into_iter().map(f64::from).collect();
         self.consume(t, &x)
@@ -506,6 +523,7 @@ mod tests {
             dir.path(),
             json!({"device":d.name,"channel":44,"cal":"simulated"}),
             &l.e,
+            l.prefs.visible_meters(),
         )
         .unwrap();
         let path = log.path.clone();

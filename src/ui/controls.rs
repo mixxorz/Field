@@ -15,7 +15,7 @@ fn popup([x, y, _, height]: Rect, w: f32, h: f32, pw: f32, ph: f32) -> Rect {
 pub(super) fn selector(id: &str) -> bool {
     matches!(
         id,
-        "method" | "response" | "weight" | "Axis" | "Style" | "Scale" | "seconds" | "switch"
+        "method" | "response" | "weight" | "peak-source" | "Style" | "Scale" | "seconds" | "switch"
     )
 }
 fn toggle(s: &mut String) {
@@ -140,7 +140,7 @@ impl Ui {
                 .iter()
                 .position(|d| d.index == self.l.dev.index && d.asio == self.l.dev.asio)
                 .unwrap_or(self.l.devices.len()),
-            "layout" => self.l.e.slots.len() - 1,
+            "layout" => self.l.prefs.idx("meterLayout"),
             "band" | "avg" => p.idx(name),
             "ppo" => p.idx("specPPO"),
             _ => 0,
@@ -159,7 +159,7 @@ impl Ui {
             "response" => MODES.map(String::from).to_vec(),
             "weight" => CURVES.map(String::from).to_vec(),
             "method" => CAL.map(String::from).to_vec(),
-            "Axis" => ["Log", "Third octave", "Linear"].map(String::from).to_vec(),
+            "peak-source" => ["Follow average", "Unaveraged"].map(String::from).to_vec(),
             "Style" => ["Bars", "Line"].map(String::from).to_vec(),
             "Scale" => ["Calibrated", "Digital"].map(String::from).to_vec(),
             "seconds" => HOLDS.map(|v| format!("{v} s")).to_vec(),
@@ -317,9 +317,7 @@ impl Ui {
             .to_string();
         self.edit = Some(i);
         self.replace = true;
-        if self.panel == "graph"
-            && let Err(e) = self.apply_plot()
-        {
+        if let Err(e) = self.apply_edit() {
             self.fields[i] = old;
             return Err(e);
         }
@@ -436,15 +434,12 @@ impl Ui {
             if self.panel == "report" {
                 return self.apply_range();
             }
-            if self.panel == "graph" {
-                self.apply_plot()?;
+            if matches!(self.panel.as_str(), "graph" | "meter") {
+                self.apply_edit()?;
                 self.edit = None;
                 return Ok(());
             }
-            if matches!(
-                self.panel.as_str(),
-                "finish" | "meter" | "note" | "alarm" | "cal"
-            ) {
+            if matches!(self.panel.as_str(), "finish" | "note" | "alarm" | "cal") {
                 return self.action("save", w, cx);
             }
         }
@@ -517,7 +512,13 @@ impl Ui {
         if self.panel == "report" {
             self.follow = false;
         }
-        if self.panel == "graph" {
+        // Partial numeric input stays local until the complete setting is valid.
+        if self.panel == "meter" {
+            self.l.error = match self.apply_meter() {
+                Ok(()) => String::new(),
+                Err(e) => e.to_string(),
+            };
+        } else if self.panel == "graph" {
             let _ = self.apply_plot();
         }
         Ok(())
@@ -529,6 +530,45 @@ impl Ui {
         self.l.finished = None;
         self.show("");
         self.l.prefs.save()
+    }
+    fn apply_meter(&mut self) -> Result<()> {
+        let f = &self.fields;
+        let minutes = if f[0] == "Leq" {
+            f[2].parse().context("Use 1–120 whole minutes")?
+        } else {
+            self.l.e.slots[self.slot].2
+        };
+        let s = Slot(f[1].clone(), f[0].clone(), minutes);
+        ensure!((1..=120).contains(&s.2), "Use 1–120 whole minutes");
+        let key = self.color_key();
+        if !s.dose() {
+            let pair = if f[3] == "On" {
+                let a = f[4].parse::<f64>().context("Enter a warning level")?;
+                let b = f[5].parse::<f64>().context("Enter a high level")?;
+                let (lo, hi) = if self.l.e.offset.is_some() {
+                    (0., 220.)
+                } else {
+                    (-200., 30.)
+                };
+                ensure!(
+                    a >= lo && a < b && b <= hi,
+                    "Warning must be below High, within {lo} to {hi}"
+                );
+                json!([a, b])
+            } else {
+                Value::Null
+            };
+            self.l.prefs.data["levelColors"][key] = pair
+        }
+        self.l.set_slot(self.slot, s)?;
+        self.l.prefs.save()
+    }
+    fn apply_edit(&mut self) -> Result<()> {
+        match self.panel.as_str() {
+            "graph" => self.apply_plot(),
+            "meter" => self.apply_meter(),
+            _ => Ok(()),
+        }
     }
     fn save(&mut self) -> Result<()> {
         let f = &self.fields;
@@ -546,36 +586,6 @@ impl Ui {
                     0.
                 },
             )?,
-            "meter" => {
-                let minutes = if f[0] == "Leq" {
-                    f[2].parse()?
-                } else {
-                    self.l.e.slots[self.slot].2
-                };
-                let s = Slot(f[1].clone(), f[0].clone(), minutes);
-                ensure!((1..=120).contains(&s.2), "Use 1–120 whole minutes");
-                let key = self.color_key();
-                if !s.dose() {
-                    let pair = if f[3] == "On" {
-                        let a = f[4].parse::<f64>()?;
-                        let b = f[5].parse::<f64>()?;
-                        let (lo, hi) = if self.l.e.offset.is_some() {
-                            (0., 220.)
-                        } else {
-                            (-200., 30.)
-                        };
-                        ensure!(
-                            a >= lo && a < b && b <= hi,
-                            "Warning must be below High, within {lo} to {hi}"
-                        );
-                        json!([a, b])
-                    } else {
-                        Value::Null
-                    };
-                    self.l.prefs.data["levelColors"][key] = pair
-                }
-                self.l.set_slot(self.slot, s)?;
-            }
             "note" => {
                 if let Some(log) = &mut self.l.log {
                     log.event(if log.last > 0. { log.last } else { now() }, &f[0])?
@@ -662,7 +672,7 @@ impl Ui {
         if self.l.locked()
             && (matches!(
                 id,
-                "reset" | "device" | "channel" | "layout" | "cal" | "alarm" | "refresh"
+                "reset" | "device" | "channel" | "cal" | "alarm" | "refresh"
             ) || id.starts_with("meter"))
         {
             anyhow::bail!("End recording first")
@@ -679,6 +689,7 @@ impl Ui {
                     .iter()
                     .position(|v| *v == self.fields[1])
                     .unwrap_or(0),
+                "peak-source" => usize::from(self.l.e.rta.raw_peaks),
                 "seconds" => HOLDS
                     .iter()
                     .position(|v| Some(*v) == data["rtaPeakDuration"].as_f64())
@@ -717,8 +728,10 @@ impl Ui {
                 let value = self.choices()[i].clone();
                 let name = std::mem::take(&mut self.submenu);
                 match name.as_str() {
-                    "response" => self.fields[0] = value,
-                    "weight" => self.fields[1] = value,
+                    "response" | "weight" => {
+                        self.fields[usize::from(name == "weight")] = value;
+                        self.apply_meter()?;
+                    }
                     "method" => {
                         self.choice = i;
                         if i == 3 {
@@ -732,7 +745,9 @@ impl Ui {
                     }
                     _ => {
                         let d = &mut self.l.prefs.data;
-                        if name == "seconds" {
+                        if name == "peak-source" {
+                            d["rtaRawPeaks"] = json!(i == 1);
+                        } else if name == "seconds" {
                             d["rtaPeakDuration"] = json!(HOLDS[i]);
                             if d["rtaPeakHold"].as_f64().unwrap_or(0.) > 0. {
                                 d["rtaPeakHold"] = d["rtaPeakDuration"].clone()
@@ -770,10 +785,7 @@ impl Ui {
                     l.prefs.data["specPPO"] = json!(i);
                     l.configure(false)
                 }
-                "layout" => {
-                    l.prefs.data["meterLayout"] = json!(i);
-                    l.reset()
-                }
+                "layout" => l.set_layout(i + 1)?,
                 _ => {}
             }
             l.prefs.save()?;
@@ -789,7 +801,7 @@ impl Ui {
                 }
             }
             "record" => {
-                if !self.l.pending {
+                if self.l.pending.is_none() {
                     self.l.record()?
                 }
             }
@@ -840,7 +852,7 @@ impl Ui {
                     self.show("finish")
                 }
             }
-            "dismiss" | "graph-done" => {
+            "dismiss" | "settings-done" => {
                 if self.panel == "finish" {
                     self.l.finished = None
                 }
@@ -863,7 +875,8 @@ impl Ui {
             }
             "colors" => {
                 self.edit = None;
-                toggle(&mut self.fields[3])
+                toggle(&mut self.fields[3]);
+                self.apply_meter()?
             }
             "hold" => {
                 let d = &mut self.l.prefs.data;
@@ -1186,7 +1199,12 @@ impl Ui {
         };
         let pw = if name == "graph" { 470. } else { 496. };
         let x = (w - pw) / 2.;
-        let y = if name == "graph" { 10. } else { (h - ph) / 2. };
+        let y = match name {
+            "graph" => 10.,
+            // Keep the live reading visible while editing a card in a short window.
+            "meter" if self.mode != 3 => ((h - ph) / 2.).max(226.).min(h - ph - 12.),
+            _ => (h - ph) / 2.,
+        };
         let a = x + 17.;
         let b = x + pw - 18.;
         let d = y + 51.;
@@ -1208,10 +1226,22 @@ impl Ui {
             let col = |i: usize| a + i as f32 * 149.;
             f.strong(a, y + 12., 16., WHITE, "Graph settings");
             f.strong(a, y + 46., 13., ORANGE, "RTA");
-            for (i, k) in ["Axis", "Style", "Scale"].iter().enumerate() {
+            for (i, k) in ["Style", "Scale"].iter().enumerate() {
                 f.text(col(i), y + 69., 12., WHITE, k);
                 f.btn(col(i), y + 87., 136., k, plot[k].as_str().unwrap());
             }
+            f.text(col(2), y + 69., 12., WHITE, "Peak source");
+            f.btn(
+                col(2),
+                y + 87.,
+                136.,
+                "peak-source",
+                if self.l.e.rta.raw_peaks {
+                    "Unaveraged"
+                } else {
+                    "Follow average"
+                },
+            );
             for (i, k) in [format!("Top {unit}"), format!("Bottom {unit}")]
                 .iter()
                 .enumerate()
@@ -1239,7 +1269,7 @@ impl Ui {
                 f.text(col(col_id), y + 228., 12., WHITE, k);
                 self.input(f, col(col_id), y + 246., 136., *i)
             }
-            f.btn(b - 85., bottom, 85., "graph-done", "Done");
+            f.btn(b - 85., bottom, 85., "settings-done", "Done");
             return;
         }
         let meter_title = format!("Meter {}", self.slot + 1);
@@ -1430,7 +1460,9 @@ impl Ui {
             }
             _ => {}
         }
-        if matches!(name, "meter" | "cal" | "alarm" | "note" | "finish") {
+        if name == "meter" {
+            f.btn(b - 85., bottom, 85., "settings-done", "Done");
+        } else if matches!(name, "cal" | "alarm" | "note" | "finish") {
             if name != "finish" {
                 f.btn(b - 182., bottom, 86., "dismiss", "Cancel")
             }

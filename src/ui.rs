@@ -196,12 +196,9 @@ impl Frame {
     }
     fn btn(&mut self, x: f32, y: f32, w: f32, id: &str, s: &str) {
         let r = [x, y, w, 26.];
-        let active = matches!(id, "start" | "save" | "pdf" | "graph-done");
-        let disabled = self.locked
-            && matches!(
-                id,
-                "device" | "channel" | "layout" | "reset" | "cal" | "refresh"
-            );
+        let active = matches!(id, "start" | "save" | "pdf" | "settings-done");
+        let disabled =
+            self.locked && matches!(id, "device" | "channel" | "reset" | "cal" | "refresh");
         let hover = !disabled && inside(r, self.pointer);
         let checked = matches!(id, "hold" | "auto" | "colors") && s == "On";
         let checked = checked || id == "end" || (id == "pause" && s == "Resume");
@@ -452,7 +449,7 @@ impl Ui {
             }
             #[cfg(any(windows, target_os = "macos"))]
             {
-                let six = self.l.e.slots.len() == 6;
+                let six = self.l.prefs.visible_meters() == 6;
                 let view = match (self.mode, self.panel.as_str()) {
                     (0, "") if six => "compact",
                     (3, _) if six => "meters-six",
@@ -486,8 +483,7 @@ impl Ui {
                     "report" => Some((1, "")),
                     "rta" => Some((3, "")),
                     "meters" if tour => {
-                        self.l.prefs.data["meterLayout"] = serde_json::json!(5);
-                        self.l.reset();
+                        self.l.set_layout(6).unwrap();
                         Some((0, ""))
                     }
                     "compact" => Some((3, "")),
@@ -585,7 +581,7 @@ impl Ui {
                 5.,
                 86.,
                 "record",
-                if l.pending {
+                if l.pending.is_some() {
                     "Opening…"
                 } else {
                     "●   Record"
@@ -622,10 +618,10 @@ impl Ui {
             42.,
             67.,
             "layout",
-            &format!("{}-up", e.slots.len()),
+            &format!("{}-up", l.prefs.visible_meters()),
         );
         f.btn(w - 63., 42., 55., "reset", "Reset");
-        let count = e.slots.len();
+        let count = l.prefs.visible_meters();
         let cols = if count == 4 { 2 } else { count.min(3) };
         let rows = count.div_ceil(cols) as f32;
         let compact = rows > 1. && self.mode != 3;
@@ -639,7 +635,7 @@ impl Ui {
             148.
         };
         let mw = (w - 12.) / cols as f32;
-        for (i, (s, m)) in e.slots.iter().zip(&e.meters).enumerate() {
+        for (i, (s, m)) in e.slots.iter().zip(&e.meters).take(count).enumerate() {
             let x = 8. + mw * (i % cols) as f32;
             let y = 78. + mh * (i / cols) as f32;
             let r = [x, y, mw - 4., mh - 5.];
@@ -844,7 +840,11 @@ impl Ui {
                 11.,
                 RED,
                 &if log.alarm.is_empty() {
-                    "●   RECORDING".into()
+                    if count == log.columns {
+                        "●   RECORDING".into()
+                    } else {
+                        format!("●   REC   ·   {}-up", log.columns)
+                    }
                 } else {
                     format!("Alarm {:?}", log.alarm)
                 },

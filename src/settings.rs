@@ -170,9 +170,11 @@ impl Settings {
         self.data[key].as_u64().unwrap_or_default() as usize
     }
     pub fn slots(&self) -> Vec<Slot> {
-        let mut v: Vec<Slot> = serde_json::from_value(self.data["slots"].clone()).unwrap();
-        v.truncate(1 + self.idx("meterLayout"));
-        v
+        // Hidden slots keep integrating while the layout changes.
+        serde_json::from_value(self.data["slots"].clone()).unwrap()
+    }
+    pub fn visible_meters(&self) -> usize {
+        1 + self.idx("meterLayout").min(5)
     }
     pub fn bounds(&self, offset: Option<f64>) -> (f64, f64, bool) {
         let p = &self.data["plot"];

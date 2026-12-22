@@ -94,7 +94,7 @@ def prepare():
         let rows=data.chunks_exact(h.centers.len()*4).collect::<Vec<_>>();
         for i in 0..7501{h.rows.push_back(rows[i%rows.len()].chunks_exact(4).map(|x|f32::from_le_bytes(x.try_into().unwrap())).collect())}
         h.seq=7501;
-        if std::env::var("MODE").unwrap()=="logging"{l.log=Some(Log::begin(std::path::Path::new("."),json!({}),&l.e).unwrap())}
+        if std::env::var("MODE").unwrap()=="logging"{l.log=Some(Log::begin(std::path::Path::new("."),json!({}),&l.e,l.prefs.visible_meters()).unwrap())}
         std::fs::write("ready","").unwrap();""",
     )
     patch(

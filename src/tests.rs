@@ -14,6 +14,8 @@ fn compare_reference() {
             serde_json::from_value(reference["slots"].clone()).unwrap(),
             Some(120.),
         );
+        // Frozen Qt peaks used the unaveraged source.
+        e.rta.raw_peaks = true;
         e.rta.hold(1.);
         let mut rng = 3u32;
         let audio: Vec<_> = (0..rate)
@@ -105,8 +107,8 @@ fn recording_compatibility() {
     assert!(r.notes.iter().any(|v| v.contains("GAP")));
     let mut e = Engine::new(48000, defaults(), Some(120.));
     let metadata = json!({"event":"","venue":"","operator":"","device":"test","limit":80});
-    let mut a = Log::begin(dir.path(), metadata.clone(), &e).unwrap();
-    let b = Log::begin(dir.path(), metadata, &e).unwrap();
+    let mut a = Log::begin(dir.path(), metadata.clone(), &e, 6).unwrap();
+    let b = Log::begin(dir.path(), metadata, &e, 6).unwrap();
     assert_ne!(a.path, b.path);
     for i in 0..10 {
         if e.packet(&[0.1; 960]).unwrap() {
@@ -235,7 +237,7 @@ fn leq_energy_minutes_and_expiry() {
 #[test]
 fn plot_choices_leave_measurements_intact() {
     let mut l = crate::live::Live::new(Settings::new(json!({})), true);
-    assert_eq!(l.e.slots.len(), 3);
+    assert_eq!(l.prefs.visible_meters(), 3);
     assert_eq!(l.e.history.ppo, 48);
     assert_eq!(l.e.rta.hold, 0);
     assert_eq!(l.prefs.data["rtaPeakDuration"], 1);
@@ -295,7 +297,7 @@ fn input_identity_and_recording_interlock() {
     assert_eq!(l.e.offset, None);
     l.choose(d.clone(), Some(43)).unwrap();
     assert_eq!(l.e.offset, Some(116.5));
-    l.pending = true;
+    l.pending = Some(l.prefs.visible_meters());
     assert!(l.choose(Device::demo(), None).is_err());
     assert!(l.calibrate(4, 0.).is_err());
     l.stop();
@@ -325,7 +327,7 @@ fn one_meter_edit_keeps_other_windows_and_history() {
     assert_eq!(l.e.meters[2].window.len(), 10);
     assert_eq!(l.e.history.seq, before);
     assert_eq!(l.e.elapsed, 48000);
-    l.pending = true;
+    l.pending = Some(l.prefs.visible_meters());
     assert!(l.set_slot(1, old).is_err());
 }
 
@@ -467,4 +469,98 @@ fn report_range_uses_utc_and_selectable_event_pages() {
     assert!(!text.contains("Outside selection"));
     assert_eq!(pages[3].matches("Café déjà vu").count(), 29);
     assert!(pages[4].contains("Café déjà vu 30"));
+}
+
+#[test]
+fn peak_source_tracks_the_selected_trace_and_survives_restart() {
+    use crate::live::Live;
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Live::new(Settings::from_dir(dir.path()).unwrap(), true);
+    l.prefs.data["rtaPeakHold"] = json!(1);
+    l.prefs.data["avg"] = json!(1);
+    l.configure(false);
+    assert!(!l.e.rta.raw_peaks);
+    let bin = l.e.rta.centers.iter().position(|f| *f == 1000.).unwrap();
+    let tone: Vec<_> = (0..960)
+        .map(|i| 0.1 * (TAU * i as f64 / 48.).sin())
+        .collect();
+    let burst = |l: &mut Live| {
+        for i in 0..35 {
+            l.e.packet(if i == 20 { &tone } else { &[0.; 960] })
+                .unwrap();
+        }
+    };
+    burst(&mut l);
+    let averaged = l.e.rta.peaks[bin];
+    assert!(averaged > 0. && averaged >= l.e.rta.avg[bin]);
+    let trace = l.e.rta.avg.clone();
+    let elapsed = l.e.elapsed;
+    l.prefs.data["rtaRawPeaks"] = json!(true);
+    l.configure(false);
+    assert!(l.e.rta.peaks.is_empty());
+    assert_eq!(trace, l.e.rta.avg);
+    assert_eq!(elapsed, l.e.elapsed);
+    l.prefs.save().unwrap();
+    let mut raw = Live::new(Settings::from_dir(dir.path()).unwrap(), true);
+    assert!(raw.e.rta.raw_peaks);
+    burst(&mut raw);
+    assert_eq!(raw.e.rta.avg, trace);
+    assert!(raw.e.rta.peaks[bin] > 3. * averaged);
+    let peak = raw.e.rta.peaks[bin];
+    raw.prefs.data["avg"] = json!(2);
+    raw.configure(false);
+    assert_eq!(raw.e.rta.peaks[bin], peak);
+    raw.prefs.data["rtaRawPeaks"] = json!(false);
+    raw.configure(false);
+    raw.e.packet(&tone).unwrap();
+    assert_eq!(raw.e.rta.peaks, raw.e.rta.avg);
+}
+
+#[test]
+fn layout_keeps_stream_windows_and_recording_columns() {
+    use crate::live::Live;
+    let dir = tempfile::tempdir().unwrap();
+    let mut l = Live::new(Settings::from_dir(dir.path()).unwrap(), true);
+    let count = l.prefs.visible_meters();
+    l.log = Some(Log::begin(dir.path(), json!({"limit":1}), &l.e, count).unwrap());
+    let tone: Vec<_> = (0..960)
+        .map(|i| 0.1 * (TAU * i as f64 / 48.).sin() as f32)
+        .collect();
+    for seq in 1..=100 {
+        if matches!(seq, 28 | 59 | 73) {
+            let next = match seq {
+                28 => 1,
+                59 => 6,
+                _ => 2,
+            };
+            l.set_layout(next).unwrap();
+            l.prefs.save().unwrap();
+            assert_eq!(l.prefs.visible_meters(), next);
+        }
+        l.ingest(Packet {
+            seq,
+            bad: false,
+            origin: 100.,
+            samples: tone.clone(),
+        })
+        .unwrap();
+        assert!(l.running && l.locked());
+        assert_eq!(l.e.elapsed, seq as usize * 960);
+        for i in [1, 2] {
+            assert_eq!(l.e.meters[i].window.len(), seq as usize / 5);
+        }
+    }
+    assert_eq!(Settings::from_dir(dir.path()).unwrap().visible_meters(), 2);
+    assert_eq!(l.e.history.seq, 42);
+    assert!(l.e.meters[5].maximum.is_some());
+    assert!(l.set_slot(0, Slot("Z".into(), "Fast".into(), 1)).is_err());
+    l.stop();
+    let report = Report::read(l.finished.as_ref().unwrap()).unwrap();
+    assert_eq!(report.series.len(), 3);
+    assert_eq!(report.all.len(), 20);
+    for row in report.all {
+        assert_eq!(row.1.len(), 3);
+        assert_eq!(row.2.len(), 3);
+        assert_eq!(row.4, [1, 2, 3]);
+    }
 }

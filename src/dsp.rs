@@ -212,6 +212,7 @@ pub struct Rta {
     bounds: Vec<f64>,
     pub tau: f64,
     pub hold: usize,
+    pub raw_peaks: bool,
     buf: Vec<f64>,
     rate: usize,
 }
@@ -225,6 +226,7 @@ impl Rta {
             bounds: vec![],
             tau: 0.125,
             hold: 0,
+            raw_peaks: false,
             buf: vec![],
             rate,
         };
@@ -288,6 +290,7 @@ impl Rta {
             let p = (at(e[1]) - at(e[0])).max(0.);
             self.avg[i] = k * self.avg[i] + (1. - k) * p;
             if self.hold > 0 {
+                let p = if self.raw_peaks { p } else { self.avg[i] };
                 let decay = x.len().saturating_sub(self.remain[i]);
                 self.peaks[i] *= 10f64.powf(-2. * decay as f64 / self.rate as f64);
                 if p >= self.peaks[i] {
