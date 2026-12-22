@@ -7,27 +7,70 @@ by Pavel Smokotnin and contributors. All OSM references below use commit
 the original [license text](LICENSE) and [attribution](NOTICE.md).
 Field does not link OSM or require a Python or Qt runtime.
 
-## Source used to generate the filters
+## Independent A and C weighting
 
-The unchanged [`math/weighting.h`](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.h) and [`math/weighting.cpp`](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.cpp)
-are stored as [weighting.h](upstream/weighting.h) and
-[weighting.cpp](upstream/weighting.cpp). They are part of Field’s corresponding
-source. [generate_osm.py](generate_osm.py) extracts the constants, nested
-`WeghtingFilter` declaration, constructor and `calculate()` implementation.
-Its temporary C++17 adapter provides double-precision arrays in place of the
-upstream float storage and avoids the application’s Qt dependencies.
+The [Rust design](src/dsp/weighting.rs) uses the analytical targets in
+[IEC 61672-1:2013](https://webstore.iec.ch/en/publication/5708), Annex E.
+[Rimell et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC4331191/)
+give the analog transfer functions and corner frequencies. Field uses a
+different digital approximation from their bilinear design.
 
-The generator writes four sections per sample rate to [sections.json](src/sections.json).
-Cargo embeds this table in [src/dsp.rs](src/dsp.rs). The Rust detector uses
-F1, F4, F2 and F3 for A, and just F1 and F4 for C. Both are normalized at 1 kHz.
-Z bypasses the filters.
+For frequency f in Hz, define H(f,p) = f / hypot(f,p) and L(f,p) = p / hypot(f,p).
+C magnitude is [H(f,20.598997) × L(f,12194.217)]². A multiplies this by
+H(f,107.65265) × H(f,737.86223). Divide each by its value at 1 kHz.
 
-Run `python3 generate_osm.py --check` in the extracted source directory with
-Python 3.12 and a C++17 compiler named `c++`. It checks [upstream.sha256](upstream.sha256)
-and compares all 28 sections across seven rates at a relative tolerance of
-1e-13 for math-library differences. Omit `--check` to regenerate the table.
-The manifest also covers the GPL text and two separate [audio build archives](legal/README.md).
-The package job checks the archive contents against the manifest.
+At engine creation each real pole maps to r = exp(−2πp/fs). The first-order
+sections use denominator 1 − r z⁻¹ with numerator 1 − z⁻¹ for high-pass or
+1 − r for low-pass. Their magnitudes alone depart from the target near Nyquist.
+Field samples the log target-to-cascade ratio at 128 equally spaced midpoints
+from DC to Nyquist, takes 16 causal cosine coefficients and exponentiates that
+series to obtain a 17-tap FIR correction. The combined response is normalized
+at 1 kHz. Processing uses f64 state across packets. Recovery clears both the
+pole and FIR histories without redesigning the filters. Z remains a bypass.
+
+### Digital validation
+
+The former [coefficient table](https://github.com/mixxorz/Field/blob/13fdbbe9538b8c27165b216d39f5fb0847884b8c/src/sections.json)
+used OSM [weighting.h](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.h)
+and [weighting.cpp](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.cpp).
+For the comparison evaluate each former section as B(z)/A(z) at z = exp(j2πf/fs),
+cascade the first two for C or all four for A, and normalize at 1 kHz.
+The table shows worst absolute dB errors across both curves on 50,000 log
+samples from 10 Hz through Nyquist plus the exact upper audio boundary and
+99% of Nyquist. Audio ends at min(20 kHz, fs/2). Δ compares old and new directly.
+
+| fs (kHz) | Old audio | New audio | Audio Δ | Old at 99% Nyquist | New at 99% Nyquist | New through Nyquist |
+|---|---:|---:|---:|---:|---:|---:|
+|32|2.6221|0.1261|2.4960|2.5132|0.0356|0.1261|
+|44.1|2.9956|0.0223|2.9733|4.0156|0.0426|0.1519|
+|48|2.4977|0.0099|2.5077|4.3874|0.0443|0.1576|
+|88.2|0.6972|0.0042|0.6953|6.3800|0.0524|0.1845|
+|96|0.5858|0.0038|0.5821|6.5572|0.0530|0.1866|
+|176.4|0.1705|0.0043|0.1700|7.3112|0.0556|0.1950|
+|192|0.1437|0.0044|0.1410|7.3656|0.0558|0.1956|
+
+At exact one-third-octave frequencies 1000 × 10^(n/10) Hz for n = −20…13
+below Nyquist, maximum error was 0.040 dB against the equations or 0.058 dB
+against targets rounded to tenths. This is inside even a ±0.1 dB engineering
+budget at those points. IEC Table 3 has frequency- and class-specific acceptance
+limits for the complete instrument. These digital tests omit microphone,
+converter, antialiasing, acoustic response and measurement uncertainty and
+establish no class rating. At 32 kHz the 20 kHz band is unavailable. Nyquist
+itself is a transfer-function endpoint, unsuitable for a sine-level test.
+
+Run `cargo test --locked weighting -- --nocapture` for response sweeps and
+streamed tones. The original [multitone fixture](fixtures/reference.json)
+remains unchanged. [reference.py](fixtures/reference.py) also computes
+[weighted.json](fixtures/weighted.json) independently using SciPy frequency
+responses, a DCT, FFT exponentiation and whole-vector filtering. It supplies
+A Slow, C Fast, A Leq, NIOSH and OSHA PEL for the same one-second 125 Hz and
+4231 Hz tones with seeded noise. The maximum level change was 0.2332 dB at
+32 kHz. The tests keep the original Z peak, RTA, peaks and history.
+Existing calibration offsets remain valid for the same 1 kHz sensitivity.
+Recheck broadband reference matches because A/C frequency response changed.
+
+[upstream.sha256](upstream.sha256) covers the GPL text and both
+[audio build archives](legal/README.md). Packaging checks the archived inputs.
 
 ## Pinned design references
 

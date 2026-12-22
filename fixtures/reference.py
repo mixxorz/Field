@@ -8,6 +8,40 @@ from engine import Engine
 from field import key
 from reports import Log
 
+from scipy import fft, signal
+
+
+def weighted_levels(audio, fs):
+    """Offline oracle. Compute the FIR by FFT exponentiation, then filter whole vectors."""
+    def detector(corners, tau):
+        poles = np.exp(-2 * np.pi * np.array(corners) / fs)
+        zeros = np.ones(len(poles) - 2)
+        omega = np.pi * (np.arange(128) + 0.5) / 128
+        f = omega * fs / (2 * np.pi)
+        target = f ** len(zeros) / np.prod(np.hypot(f[:, None], corners), axis=1)
+        base = signal.freqz_zpk(zeros, poles, 1, worN=omega)[1]
+        log_h = fft.dct(np.log(target / abs(base))) / len(omega)
+        log_h[0] = 0  # normalize after truncation
+        fir = fft.ifft(np.exp(fft.fft(log_h[:17], 512))).real[:17]
+        ref = [2*np.pi*1000/fs]
+        gain = abs(signal.freqz_zpk(zeros, poles, 1, worN=ref)[1][0]
+                   * signal.freqz(fir, worN=ref)[1][0])
+        y = signal.lfilter(fir / gain, [1], audio)
+        for i, pole in enumerate(poles):
+            y = signal.lfilter([1, -1] if i < len(zeros) else [1], [1, -pole], y)
+        decay = np.exp(-1 / (fs * tau))
+        energy = signal.lfilter([1-decay], [1, -decay], y*y)
+        return 120 + 10*np.log10(energy[fs//10-1::fs//10]), 120 + 10*np.log10(np.mean(y*y))
+
+    c = [20.598997]*2 + [12194.217]*2
+    slow, leq = detector([107.65265, 737.86223] + c, 1.)
+    fast, _ = detector(c, .125)
+    doses = [100/288000 * np.sum(2 ** ((slow[slow >= limit] - ref)/step))
+             for limit, ref, step in [(80, 85, 3), (90, 90, 5)]]
+    return [slow[-1], fast[-1], leq, *doses]
+
+
+weighted = {}
 root = Path(__file__).parent
 slots = [
     ["A", "Slow", 15],
@@ -30,6 +64,7 @@ for rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
     audio = (
         0.07 * np.sin(2 * np.pi * 125 * t) + 0.02 * np.sin(2 * np.pi * 4231 * t) + noise
     )
+    weighted[rate] = weighted_levels(audio, rate)
     for x in np.split(audio, 50):
         pair = e.packetize(x, "Fast", None)
         if pair:
@@ -47,6 +82,7 @@ for rate in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
             count=h.sequence,
         )
     )
+(root / "weighted.json").write_text(json.dumps(weighted, indent=2) + "\n")
 (root / "reference.json").write_text(
     json.dumps(dict(slots=slots, rows=rows), separators=(",", ":"))
 )

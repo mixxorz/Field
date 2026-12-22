@@ -24,7 +24,7 @@ See [nightly downloads and setup](NIGHTLY.md) for the offline Windows x64 MSI an
 
 ## License
 
-Field is free software under the [GNU GPL version 3 or later](LICENSE), without warranty. The weighting coefficients, meter calculations and spectrogram frequency centers draw on [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322f5e8849e1ba39e1d3993187a7cc75c) by Pavel Smokotnin and contributors. See [notices](NOTICE.md) and [source mapping](PROVENANCE.md).
+Field is free software under the [GNU GPL version 3 or later](LICENSE), without warranty. The meter calculations and spectrogram frequency centers draw on [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322f5e8849e1ba39e1d3993187a7cc75c) by Pavel Smokotnin and contributors. See [notices](NOTICE.md) and [source mapping](PROVENANCE.md).
 
 ## Start
 
@@ -58,7 +58,7 @@ Each session is UTF-8 newline JSON. Line one contains the source, exact offset, 
 
 ## Build and check
 
-See [BUILD.md](BUILD.md) for the locked Rust build, CLI and test contract. [PROVENANCE.md](PROVENANCE.md) documents the generated OSM coefficients. See [PERFORMANCE.md](PERFORMANCE.md) for matched measurements.
+See [BUILD.md](BUILD.md) for the locked Rust build, CLI and test contract. [PROVENANCE.md](PROVENANCE.md) documents the independent Rust A and C filters, response measurements and OSM lineage. See [PERFORMANCE.md](PERFORMANCE.md) for matched measurements.
 
 ## Spectrogram duration
 

@@ -27,7 +27,7 @@ with zipfile.ZipFile(out / "Field-source.zip") as field:
     for name, digest in pinned.items():
         if hashlib.sha256(field.read(name)).hexdigest() != digest:
             raise ValueError(f"Archived upstream input changed: {name}")
-    for name in ("generate_osm.py", "src/sections.json", "NOTICE.md", "PROVENANCE.md"):
+    for name in ("src/dsp/weighting.rs", "fixtures/weighted.json", "NOTICE.md", "PROVENANCE.md"):
         if field.read(name) != Path(name).read_bytes():
             raise ValueError(f"Archive differs from checkout: {name}")
 

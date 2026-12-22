@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// DSP derived in part from Open Sound Meter, Copyright (C) 2018, 2021–2023
+// DSP derived in part from Open Sound Meter, Copyright (C) 2018, 2021, 2023
 // Pavel Smokotnin. Field adaptations 2026. See PROVENANCE.md for source paths.
 use anyhow::{Result, ensure};
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex64 as C};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, VecDeque},
-    f64::consts::TAU,
-    sync::Arc,
-};
+use std::{collections::VecDeque, f64::consts::TAU, sync::Arc};
 pub const N: usize = 16384;
 pub const RATES: [usize; 7] = [32000, 44100, 48000, 88200, 96000, 176400, 192000];
 pub const PPO: [usize; 6] = [48, 24, 12, 6, 3, 1];
@@ -100,57 +96,27 @@ impl Meter {
         self.observe(v)
     }
 }
-#[derive(Clone, Default)]
-struct Section {
-    c: [f64; 6],
-    x: f64,
-    y: f64,
-}
-impl Section {
-    fn step(&mut self, v: f64) -> f64 {
-        let [b0, b1, b2, _, a1, a2] = self.c;
-        let out = b0 * v + self.x;
-        self.x = b1 * v - a1 * out + self.y;
-        self.y = b2 * v - a2 * out;
-        out
-    }
-}
+mod weighting;
+use weighting::{Curve, Weighting};
 #[derive(Clone, Default)]
 struct Detector {
-    filter: Vec<Section>,
+    filter: Option<Weighting>,
     slow: f64,
     fast: f64,
     peak: f64,
     sum: f64,
 }
 impl Detector {
-    fn new(rate: usize, count: usize) -> Self {
-        let all: HashMap<usize, Vec<[f64; 6]>> =
-            serde_json::from_str(include_str!("sections.json")).unwrap();
-        let mut coeff = all[&rate][..count].to_vec();
-        let z = C::from_polar(1., -TAU * 1000. / rate as f64);
-        let gain = coeff
-            .iter()
-            .map(|[a, b, c, _, d, e]| ((*a + z * b + z * z * c) / (1. + z * d + z * z * e)).norm())
-            .product::<f64>();
-        for v in &mut coeff[0][..3] {
-            *v /= gain
-        }
+    fn new(rate: usize, curve: Curve) -> Self {
         Self {
-            filter: coeff
-                .into_iter()
-                .map(|c| Section {
-                    c,
-                    ..Default::default()
-                })
-                .collect(),
+            filter: Some(Weighting::new(rate, curve)),
             ..Default::default()
         }
     }
     fn process(&mut self, block: &[f64], d: [f64; 2]) {
         for &x in block {
             let mut y = x;
-            for f in &mut self.filter {
+            if let Some(f) = &mut self.filter {
                 y = f.step(y)
             }
             let p = y * y;
@@ -441,8 +407,8 @@ impl Engine {
     pub fn new(rate: usize, slots: Vec<Slot>, offset: Option<f64>) -> Self {
         assert!(RATES.contains(&rate));
         let det = [
-            Detector::new(rate, 4),
-            Detector::new(rate, 2),
+            Detector::new(rate, Curve::A),
+            Detector::new(rate, Curve::C),
             Detector::default(),
         ];
         Self {
@@ -472,9 +438,8 @@ impl Engine {
             d.sum = 0.;
             d.slow = 0.;
             d.fast = 0.;
-            for s in &mut d.filter {
-                s.x = 0.;
-                s.y = 0.
+            if let Some(f) = &mut d.filter {
+                f.reset();
             }
         }
         self.meters.fill_with(Meter::default);
