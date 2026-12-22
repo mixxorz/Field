@@ -1,0 +1,5 @@
+{"event": "Sound check", "venue": "", "operator": " ", "labels": ["A · Slow", "LAeq 15 min", "LAeq 60 min"], "units": ["dB SPL", "dB SPL", "dB SPL"], "limit": 100, "device": "ASIO / SoundGrid Ω", "cal": "CALIBRATED", "version": "Field 0.7"}
+[1797840000, [100.0, 97.0, 99.0], [false, true, true], false, [1], ""]
+[1797840000.05, [], [], false, [], "GAP · Input discontinuity"]
+[1797840000.1, [105.0, 101.0, 103.0], [false, true, true], true, [], ""]
+[1797840000.2, [97.0, 97.0, 97.0], [false, true, true], false, [], ""]

@@ -1,0 +1,187 @@
+name: Native packages
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          rustup update stable --no-self-update
+          python3 packaging_src/sources.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Field-sources
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+  build:
+    needs: sources
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            name: windows
+          - runner: macos-26
+            name: universal
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: ${{ inputs.tag }}
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: Field-sources
+          path: out
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: rustup update stable --no-self-update
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - if: runner.os == 'Windows'
+        run: python -m pip install --require-hashes -r packaging_src/pefile.txt
+      - run: python packaging_src/build.py
+      - if: runner.os == 'Windows'
+        run: ./packaging_src/windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        with:
+          name: Smoke-Windows
+          path: |
+            Field-live.png
+            Field-spectrogram.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Field-${{ matrix.name }}
+          path: |
+            out/Field-source.zip
+            out/Field-universal.zip
+            out/Field-*.txt
+            out/Field-*.msi
+          if-no-files-found: error
+          retention-days: 7
+      # Compare identical instrumented source copies only after packaging.
+      # The normal release job never includes the fixture or the old binary.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: github.event_name == 'pull_request' && github.head_ref == 'rust/gpui'
+        with:
+          ref: c577f575ccd5b8a50be5e6bf59c721bf8b0c7beb
+          path: profile-ref
+          persist-credentials: false
+      - name: Compare release builds on the same native host
+        if: github.event_name == 'pull_request' && github.head_ref == 'rust/gpui'
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r fixtures/profile.txt
+          python fixtures/profile.py
+  verify-mac:
+    needs: build
+    if: always() && needs.build.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: Field-universal
+          path: out
+      - run: |
+          ditto -x -k out/Field-universal.zip out
+          codesign --deep --strict --verify out/Field.app
+          for f in out/Field.app/Contents/MacOS/*; do
+            lipo "$f" -verify_arch arm64 x86_64
+            otool -L "$f"
+            for cpu in arm64 x86_64; do
+              xcrun vtool -arch "$cpu" -show-build "$f" | grep -E 'minos 14[.]0'
+            done
+          done
+          app=out/Field.app/Contents
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = audio.field.analyzer
+          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Info.plist")" = 14.0
+          test "$(plutil -extract CFBundleIconName raw "$app/Info.plist")" = Field
+          test "$(plutil -extract CFBundleIconFile raw "$app/Info.plist")" = Field.icns
+          cmp icons/Field.icns "$app/Resources/Field.icns"
+          iconutil -c iconset "$app/Resources/Field.icns" -o "$RUNNER_TEMP/Field.iconset"
+          for size in 16x16 32x32 512x512@2x; do
+            test -s "$RUNNER_TEMP/Field.iconset/icon_$size.png"
+          done
+          xcrun assetutil --info "$app/Resources/Assets.car" > "$RUNNER_TEMP/catalog.json"
+          grep -i Field "$RUNNER_TEMP/catalog.json"
+          cmp out/Field-source.zip out/Field.app/Contents/Resources/compliance/Field-source.zip
+          for file in LICENSE NOTICE.md legal/*; do
+            cmp "$file" "out/Field.app/Contents/Resources/compliance/$file"
+          done
+          uname -m
+          du -sk out/Field.app out/Field-universal.zip
+          cmp fonts/OFL.txt "$app/Resources/compliance/OFL.txt"
+      # PR-only visual reference. Verify the frozen public Qt package before
+      # opening it in demo mode. Never include it in a build or release.
+      - name: Capture the Qt reference on the same display
+        if: github.event_name == 'pull_request' && github.head_ref == 'rust/gpui' && matrix.runner == 'macos-26'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          mkdir "$RUNNER_TEMP/qt-reference"
+          cd "$RUNNER_TEMP/qt-reference"
+          curl -fsSL --retry 2 -o qt.zip https://github.com/mixxorz/Field/releases/download/nightly-2026-12-22/Field-universal.zip
+          echo "7e34f4434929cf0874299797d2e265f2ad24391b162386fa70afd9e916451cf9  qt.zip" | shasum -a 256 -c -
+          ditto -x -k qt.zip .
+          ./Field.app/Contents/MacOS/Field --smoke --spectrogram
+          cp Field-live.png "$GITHUB_WORKSPACE/Qt-live.png"
+          sips -g pixelWidth -g pixelHeight Field-live.png
+          scale=$(swift -e 'import AppKit; print(Int(NSScreen.main!.backingScaleFactor))')
+          echo "FIELD_WIDTH=$(sips -g pixelWidth Field-live.png | awk -v s="$scale" '/pixelWidth/{print int($2/s)}')" >> "$GITHUB_ENV"
+          echo "FIELD_HEIGHT=$(sips -g pixelHeight Field-live.png | awk -v s="$scale" '/pixelHeight/{print int($2/s)}')" >> "$GITHUB_ENV"
+      - name: Verify packaged Field and capture controls
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--ui-smoke); fi
+          out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater "${args[@]}"
+          test -s Field-live.png
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then exit 0; fi
+          for view in rta meters device menu graph meter updates alarm report; do
+            test -s "Field-$view.png"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'pull_request'
+        with:
+          name: Smoke-${{ matrix.runner }}
+          path: |
+            Field-*.png
+            Qt-live.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Compare published and candidate default Demo packages on the hosted Mac
+        if: github.head_ref == 'rust/gpui' || github.ref == 'refs/heads/rust/gpui'
+        run: |
+          system_profiler SPDisplaysDataType
+          curl -fLsS https://github.com/mixxorz/Field/releases/download/nightly-2026-12-22/Field-universal.zip -o baseline.zip
+          echo '7e34f4434929cf0874299797d2e265f2ad24391b162386fa70afd9e916451cf9  baseline.zip' | shasum -a 256 -c -
+          ditto -x -k baseline.zip original
+          python3 -m venv "$RUNNER_TEMP/perf"
+          "$RUNNER_TEMP/perf/bin/python" -m pip install --only-binary=:all: --require-hashes -r fixtures/profile.txt
+          "$RUNNER_TEMP/perf/bin/python" fixtures/packages.py

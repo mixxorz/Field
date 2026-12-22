@@ -23,3 +23,11 @@ out/
 *.wixpdb
 installer.log
 installer-*.log
+/target/
+
+# Keep build inputs and frozen tests when re-importing Field-source.zip.
+!/upstream/portaudio.zip
+!/upstream/windows-audio.zip
+!/fixtures/legacy.ini
+!/fixtures/midnight.field
+!/fixtures/session.field

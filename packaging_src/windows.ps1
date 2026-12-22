@@ -15,7 +15,7 @@ if ($LASTEXITCODE) {throw 'Desktop shortcut actions'}
 function Build-Msi($Ver,$File) {
     Write-Host "Building version $Ver"
     .\.build-tools\wix.exe build -arch x64 -d "Version=$Ver" -d "Payload=$pwd\dist\Field" -o $File packaging_src/installer.wxs
-    if ($LASTEXITCODE -or (Get-Item $File).Length -lt 10MB) {throw "WiX build failed or empty installer"}
+    if ($LASTEXITCODE -or (Get-Item $File).Length -lt 2MB) {throw "WiX build failed or empty installer"}
 }
 function Confirm-Setup($process,$optIn) {
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -112,13 +112,17 @@ Write-Host "Verified desktop shortcut to $($desktopItem.TargetPath)"
 if ((Get-ItemProperty 'HKCU:\Software\Field\Installer').Version -ne $env:VERSION) {throw 'Upgrade failed'}
 Test-Launch
 if (Test-Path $asioLink) {throw "Legacy ASIO shortcut left behind"}
-$dll = "$path\_internal\_sounddevice_data\portaudio-binaries\libportaudio64bit-asio.dll"
+$dll = "$path\FieldASIO.dll"
 if ((Get-FileHash $dll).Hash -ne (Get-FileHash 'build/libportaudio64bit-asio.dll').Hash) {throw 'ASIO DLL mismatch'}
 Write-Host 'Verified single Field shortcut target and isolated ASIO host discovery'
-if ((Get-FileHash "$path\_internal\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
-foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/LGPL-3.txt','legal/Qt-notices.txt','legal/Apache-2.0.txt','legal/MPL-2.0.txt','legal/PSF-3.7.0.txt') {
-    if ((Get-FileHash "$path\_internal\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
+if ((Get-FileHash "$path\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
+foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/Apache-2.0.txt','legal/MPL-2.0.txt','PROVENANCE.md') {
+    if ((Get-FileHash "$path\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
+if ((Get-FileHash "$path\compliance\OFL.txt").Hash -ne (Get-FileHash fonts/OFL.txt).Hash) {throw 'Font license mismatch'}
+if ((Get-FileHash "$path\portaudio.dll").Hash -ne (Get-FileHash dist/Field/portaudio.dll).Hash) {throw 'PortAudio DLL mismatch'}
+if (Get-ChildItem $path -Recurse -File -Include python*.dll,Qt*.dll,*.pyd) {throw 'Unexpected runtime'}
+Write-Host "Installed bytes: $((Get-ChildItem $path -Recurse -File | Measure-Object Length -Sum).Sum) MSI bytes: $((Get-Item $msi).Length)"
 # Reject a downgrade and leave the working install untouched.
 $older = Start-Process msiexec.exe -ArgumentList "/i `"$pwd\prior.msi`" /qn /norestart /l*v installer-downgrade.log" -PassThru -Wait
 if ($older.ExitCode -ne 1603 -or !(Select-String -Quiet -SimpleMatch 'A newer Field version is already installed.' -Path installer-downgrade.log)) {throw 'Downgrade guard failed'}
@@ -132,3 +136,21 @@ if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Silent install shortcut
 Run-Installer /i $msi -Passive
 if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Passive upgrade shortcuts'}
 Run-Installer /x $msi
+if ($env:GITHUB_HEAD_REF -eq 'rust/gpui' -or $env:GITHUB_REF -eq 'refs/heads/rust/gpui') {
+    $old = "$pwd\old-field.msi"
+    Invoke-WebRequest -Uri 'https://github.com/mixxorz/Field/releases/download/nightly-2026-12-22/Field-x64.msi' -OutFile $old
+    if ((Get-FileHash $old).Hash -ne '9e83407720a85b13bc5c6c0ee5ab4ac1783ff8f13f3f7705632583641704412e') {throw 'Baseline digest mismatch'}
+    python -m pip install --only-binary=:all: --require-hashes -r fixtures/profile.txt
+    if ($LASTEXITCODE) {throw 'Performance sampler dependency'}
+    Run-Installer /i $old
+    python fixtures/packages.py original "$path\Field.exe"
+    if ($LASTEXITCODE) {throw 'Nightly measurement'}
+    Write-Host "Previous installed bytes: $((Get-ChildItem $path -Recurse -File | Measure-Object Length -Sum).Sum)"
+    Run-Installer /i $msi -Passive
+    if ((Test-Path "$path\_internal") -or (Test-Path $asioLink)) {throw 'Legacy runtime remains'}
+    python fixtures/packages.py out "$path\Field.exe"
+    if ($LASTEXITCODE) {throw 'Candidate measurement'}
+    if (Test-Path prior-live.png) {Move-Item prior-live.png first-live.png}
+    Test-Launch
+    Run-Installer /x $msi
+}
