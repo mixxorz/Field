@@ -9,7 +9,7 @@ use std::{
     io::{Seek, Write},
     sync::LazyLock,
 };
-pub const COLORS: [u32; 6] = [0xff951b, 0x41bdff, 0x71ddaa, 0xcba4ff, 0xff9cb2, 0xf1d35b];
+pub const COLORS: [u32; 6] = [0xff8a00, 0x41bdff, 0x71ddaa, 0xcba4ff, 0xff9cb2, 0xf1d35b];
 const WHITE: u32 = 0xebe8e4;
 pub trait Draw {
     fn text(&mut self, x: f32, y: f32, size: f32, c: u32, s: &str);

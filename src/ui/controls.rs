@@ -2,9 +2,21 @@
 use super::*;
 use crate::update::{KEY, TAG};
 use serde_json::Value;
-fn cycle(v: &mut Value, choices: &[&str]) {
-    let n = choices.iter().position(|x| v == x).unwrap_or_default();
-    *v = json!(choices[(n + 1) % choices.len()])
+const MENU: [&str; 5] = ["reports", "recent", "alarm", "updates", "close"];
+const PAGE: usize = 12;
+fn popup([x, y, _, height]: Rect, w: f32, h: f32, pw: f32, ph: f32) -> Rect {
+    let top = if y + height + 3. + ph <= h - 4. {
+        y + height + 3.
+    } else {
+        y - 3. - ph
+    };
+    [x.min(w - pw - 4.).max(4.), top.max(4.), pw, ph]
+}
+pub(super) fn selector(id: &str) -> bool {
+    matches!(
+        id,
+        "method" | "response" | "weight" | "Axis" | "Style" | "Scale" | "seconds" | "switch"
+    )
 }
 fn toggle(s: &mut String) {
     *s = if s == "On" { "Off" } else { "On" }.into()
@@ -57,6 +69,7 @@ impl Ui {
         )
     }
     pub(super) fn show(&mut self, name: &str) {
+        self.submenu.clear();
         self.panel = name.into();
         self.edit = None;
         self.scroll = 0;
@@ -103,12 +116,50 @@ impl Ui {
             ],
             _ => vec![],
         };
-        if name == "channel" {
-            self.scroll = self.l.ch.saturating_sub(3).min(self.max_scroll())
+        self.highlighted = match name {
+            "channel" => self.l.ch,
+            "device" => self
+                .l
+                .devices
+                .iter()
+                .position(|d| d.index == self.l.dev.index && d.asio == self.l.dev.asio)
+                .unwrap_or(self.l.devices.len()),
+            "layout" => self.l.e.slots.len() - 1,
+            "band" | "avg" => p.idx(name),
+            "ppo" => p.idx("specPPO"),
+            _ => 0,
+        };
+        self.scroll = self.highlighted.saturating_sub(3).min(self.max_scroll());
+    }
+    fn trigger(&self) -> &str {
+        if self.submenu.is_empty() {
+            &self.panel
+        } else {
+            &self.submenu
         }
     }
     fn choices(&self) -> Vec<String> {
-        match self.panel.as_str() {
+        match self.trigger() {
+            "response" => MODES.map(String::from).to_vec(),
+            "weight" => CURVES.map(String::from).to_vec(),
+            "method" => CAL.map(String::from).to_vec(),
+            "Axis" => ["Log", "Third octave", "Linear"].map(String::from).to_vec(),
+            "Style" => ["Bars", "Line"].map(String::from).to_vec(),
+            "Scale" => ["Calibrated", "Digital"].map(String::from).to_vec(),
+            "seconds" => HOLDS.map(|v| format!("{v} s")).to_vec(),
+            "switch" => ["Stable", "Nightly"].map(String::from).to_vec(),
+            "menu" => vec![
+                "Reports…".into(),
+                "Reopen last session".into(),
+                "Recording alarm…".into(),
+                if self.updates.offer.is_some() {
+                    "●  Update available"
+                } else {
+                    "Check for Updates…"
+                }
+                .into(),
+                "Close Field".into(),
+            ],
             "device" => {
                 let mut ds = self
                     .l
@@ -164,15 +215,29 @@ impl Ui {
             _ => vec![],
         }
     }
+    pub(super) fn keep_visible(&mut self) {
+        let count = self.choices().len();
+        if count > 0 {
+            self.scroll = self.scroll.min(count.saturating_sub(PAGE));
+            self.highlighted = self
+                .highlighted
+                .clamp(self.scroll, (self.scroll + PAGE - 1).min(count - 1))
+        }
+    }
+    fn enabled(&self, i: usize) -> bool {
+        self.panel != "device"
+            || i == self.l.devices.len()
+            || self.l.devices.get(i).is_some_and(Device::supported)
+    }
     pub(super) fn max_scroll(&self) -> usize {
-        match self.panel.as_str() {
+        match self.trigger() {
             "report" => self
                 .report
                 .as_ref()
                 .map(|r| r.notes.len().saturating_sub(3))
                 .unwrap_or(0),
             "updates" => self.notes().len().saturating_sub(10),
-            _ => self.choices().len().saturating_sub(12),
+            _ => self.choices().len().saturating_sub(PAGE),
         }
     }
     pub(super) fn dragging(&mut self) {
@@ -273,6 +338,37 @@ impl Ui {
                 self.arrow_value(&k2, n + d);
                 self.l.prefs.save()?
             }
+            return Ok(());
+        }
+        let count = self.choices().len();
+        if count > 0 {
+            let last = count - 1;
+            let target = match k.key.as_str() {
+                "up" => self.highlighted.saturating_sub(1),
+                "down" => self.highlighted + 1,
+                "home" => 0,
+                "end" => last,
+                "pageup" => self.highlighted.saturating_sub(PAGE),
+                "pagedown" => self.highlighted + PAGE,
+                "enter" | "space" => {
+                    return self.action(&format!("pick{}", self.highlighted.min(last)), w, cx);
+                }
+                _ => return Ok(()),
+            }
+            .min(last);
+            self.highlighted = if target < self.highlighted {
+                (0..=target).rev().find(|&i| self.enabled(i))
+            } else {
+                (target..=last).find(|&i| self.enabled(i))
+            }
+            .unwrap_or(self.highlighted.min(last));
+            self.scroll = self
+                .scroll
+                .clamp(
+                    (self.highlighted + 1).saturating_sub(PAGE),
+                    self.highlighted,
+                )
+                .min(self.max_scroll());
             return Ok(());
         }
         if k.key == "enter" {
@@ -485,6 +581,35 @@ impl Ui {
         {
             anyhow::bail!("End recording first")
         }
+        if selector(id) {
+            self.submenu = id.into();
+            self.edit = None;
+            self.scroll = 0;
+            let data = &self.l.prefs.data;
+            self.highlighted = match id {
+                "method" => self.choice,
+                "response" => MODES.iter().position(|v| *v == self.fields[0]).unwrap_or(0),
+                "weight" => CURVES
+                    .iter()
+                    .position(|v| *v == self.fields[1])
+                    .unwrap_or(0),
+                "seconds" => HOLDS
+                    .iter()
+                    .position(|v| Some(*v) == data["rtaPeakDuration"].as_f64())
+                    .unwrap_or(1),
+                "switch" => usize::from(self.updates.nightly),
+                _ => self
+                    .choices()
+                    .iter()
+                    .position(|v| data["plot"][id] == *v)
+                    .unwrap_or(0),
+            };
+            return Ok(());
+        }
+        if id == "dismiss" && !self.submenu.is_empty() {
+            self.submenu.clear();
+            return Ok(());
+        }
         if let Some(i) = id.strip_prefix("edit") {
             self.edit = Some(i.parse()?);
             self.replace = true;
@@ -493,6 +618,47 @@ impl Ui {
         }
         if let Some(i) = id.strip_prefix("pick") {
             let i = i.parse::<usize>()?;
+            if !self.enabled(i) {
+                return Ok(());
+            }
+            if !self.submenu.is_empty() {
+                let value = self.choices()[i].clone();
+                let name = std::mem::take(&mut self.submenu);
+                match name.as_str() {
+                    "response" => self.fields[0] = value,
+                    "weight" => self.fields[1] = value,
+                    "method" => {
+                        self.choice = i;
+                        if i == 3 {
+                            self.fields[0] = self.l.e.offset.unwrap_or(120.).to_string()
+                        }
+                    }
+                    "switch" => {
+                        if (i == 1) != self.updates.nightly {
+                            return self.action("change-channel", w, cx);
+                        }
+                    }
+                    _ => {
+                        let d = &mut self.l.prefs.data;
+                        if name == "seconds" {
+                            d["rtaPeakDuration"] = json!(HOLDS[i]);
+                            if d["rtaPeakHold"].as_f64().unwrap_or(0.) > 0. {
+                                d["rtaPeakHold"] = d["rtaPeakDuration"].clone()
+                            }
+                        } else {
+                            d["plot"][name] = json!(value)
+                        }
+                        self.l.configure(false);
+                        self.l.prefs.save()?;
+                        self.show("graph")
+                    }
+                }
+                return Ok(());
+            }
+            if self.panel == "menu" {
+                self.show("");
+                return self.action(MENU[i], w, cx);
+            }
             let l = &mut self.l;
             match self.panel.as_str() {
                 "device" => {
@@ -590,56 +756,27 @@ impl Ui {
                 self.show("")
             }
             "save" => self.save()?,
-            "back" => {
-                self.scroll =
-                    self.scroll
-                        .saturating_sub(if self.panel == "report" { 3 } else { 10 })
-            }
-            "next" => {
-                self.scroll = (self.scroll + if self.panel == "report" { 3 } else { 10 })
-                    .min(self.max_scroll())
-            }
-            "method" => {
-                self.choice = (self.choice + 1) % CAL.len();
-                self.edit = None;
-                if self.choice == 3 {
-                    self.fields[0] = self.l.e.offset.unwrap_or(120.).to_string()
-                }
-            }
-            "response" | "weight" => {
-                let (i, opts) = if id == "response" {
-                    (0, &MODES[..])
-                } else {
-                    (1, &CURVES[..])
+            "back" | "next" => {
+                let n = match self.panel.as_str() {
+                    "report" => 3,
+                    "updates" => 10,
+                    _ => PAGE,
                 };
-                let n = opts.iter().position(|&v| v == self.fields[i]).unwrap_or(0);
-                self.fields[i] = opts[(n + 1) % opts.len()].into()
+                self.scroll = if id == "back" {
+                    self.scroll.saturating_sub(n)
+                } else {
+                    (self.scroll + n).min(self.max_scroll())
+                };
+                self.keep_visible();
             }
             "colors" => toggle(&mut self.fields[3]),
-            "Axis" | "Style" | "Scale" | "hold" | "seconds" => {
+            "hold" => {
                 let d = &mut self.l.prefs.data;
-                match id {
-                    "Axis" => cycle(&mut d["plot"][id], &["Log", "Third octave", "Linear"]),
-                    "Style" => cycle(&mut d["plot"][id], &["Bars", "Line"]),
-                    "Scale" => cycle(&mut d["plot"][id], &["Calibrated", "Digital"]),
-                    "hold" => {
-                        d["rtaPeakHold"] = if d["rtaPeakHold"].as_f64().unwrap_or(0.) > 0. {
-                            json!(0)
-                        } else {
-                            d["rtaPeakDuration"].clone()
-                        }
-                    }
-                    _ => {
-                        let n = HOLDS
-                            .iter()
-                            .position(|x| Some(*x) == d["rtaPeakDuration"].as_f64())
-                            .unwrap_or(1);
-                        d["rtaPeakDuration"] = json!(HOLDS[(n + 1) % HOLDS.len()]);
-                        if d["rtaPeakHold"].as_f64().unwrap_or(0.) > 0. {
-                            d["rtaPeakHold"] = d["rtaPeakDuration"].clone()
-                        }
-                    }
-                }
+                d["rtaPeakHold"] = if d["rtaPeakHold"].as_f64().unwrap_or(0.) > 0. {
+                    json!(0)
+                } else {
+                    d["rtaPeakDuration"].clone()
+                };
                 self.l.configure(false);
                 self.l.prefs.save()?;
                 self.show("graph")
@@ -684,7 +821,7 @@ impl Ui {
                 }
                 self.l.prefs.save()?
             }
-            "switch" => {
+            "change-channel" => {
                 ensure!(!self.updates.busy(), "Check in progress");
                 self.updates.nightly = !self.updates.nightly;
                 self.l.prefs.data["updateChannel"] = json!(if self.updates.nightly {
@@ -737,38 +874,94 @@ impl Ui {
     fn input(&self, f: &mut Frame, x: f32, y: f32, w: f32, i: usize) {
         let active = self.edit == Some(i);
         let text = &self.fields[i];
-        let n = (w / 8.) as usize;
-        // Keep the sign and integer digits visible for migrated full-precision
-        // offsets. Only scroll to the end while typing free-form metadata.
-        let room = n.saturating_sub(2);
-        let s = if matches!(self.panel.as_str(), "finish" | "note") {
-            text.chars()
-                .skip(text.chars().count().saturating_sub(room))
-                .collect::<String>()
-        } else if text.len() > room {
-            short(text, room)
-        } else {
-            text.clone()
-        };
-        f.btn(
-            x,
-            y,
-            w,
-            &format!("edit{i}"),
-            &format!("{}{}", s, if active { "│" } else { "" }),
+        let r = [x, y, w, 26.];
+        f.rect(r, SUB);
+        f.field(
+            r,
+            WHITE,
+            &format!("{}{}", text, if active { "│" } else { "" }),
+            matches!(self.panel.as_str(), "finish" | "note"),
         );
+        f.hit(r, &format!("edit{i}"));
         if active {
-            f.rect([x, y + 25., w, 1.], ORANGE)
+            f.rect([x, y + 25., w, 1.], 0xbd803f)
         }
     }
     pub(super) fn overlay(&self, f: &mut Frame, w: f32, h: f32) {
-        if !self.panel.is_empty() {
+        let choices = self.choices();
+        if !self.panel.is_empty() && (choices.is_empty() || !self.submenu.is_empty()) {
             self.panel_ui(f, w, h)
+        }
+        if !choices.is_empty() {
+            self.dropdown(f, w, h, &choices)
         }
         if !self.l.error.is_empty() {
             f.rect([8., h - 32., w - 16., 30.], 0x542b26);
             f.text(18., h - 26., 13., WHITE, &short(&self.l.error, 118));
             f.hit([8., h - 32., w - 16., 30.], "ignore")
+        }
+    }
+    fn dropdown(&self, f: &mut Frame, w: f32, h: f32, choices: &[String]) {
+        let name = self.trigger();
+        let Some(&(trigger, _)) = f.hits.iter().find(|(_, id)| id == name) else {
+            return;
+        };
+        let width = match name {
+            "device" => 580.,
+            "menu" => 238.,
+            _ => trigger[2].max(88.),
+        };
+        let rows = choices.len().min(PAGE);
+        let footer = if name == "menu" {
+            26.
+        } else if choices.len() > PAGE {
+            30.
+        } else {
+            0.
+        };
+        let [x, y, _, height] = popup(trigger, w, h, width, rows as f32 * 26. + 8. + footer);
+        f.hits.clear();
+        f.hit([0., 0., w, h], "dismiss");
+        f.rect([x - 1., y - 1., width + 2., height + 2.], 0x45484e);
+        f.rect([x, y, width, height], SUB);
+        f.hit([x, y, width, height], "ignore");
+        let start = self.scroll.min(choices.len() - rows);
+        for (i, label) in choices.iter().enumerate().skip(start).take(rows) {
+            let r = [x + 4., y + 4. + 26. * (i - start) as f32, width - 8., 26.];
+            if !self.enabled(i) {
+                f.field(r, MUTED, label, false);
+                continue;
+            }
+            let selected = i == self.highlighted || inside(r, f.pointer);
+            if selected {
+                f.rect(r, 0x393127)
+            }
+            f.field(r, if selected { 0xffae55 } else { WHITE }, label, false);
+            f.hit(r, &format!("pick{i}"));
+        }
+        let bottom = y + height - footer;
+        if name == "menu" {
+            f.text(
+                x + 12.,
+                bottom + 4.,
+                11.,
+                MUTED,
+                &format!("Field   {}    ·    GPL-3.0-or-later", crate::VERSION),
+            );
+        } else if choices.len() > PAGE {
+            f.btn(x + 2., bottom, 24., "back", "↑");
+            f.btn(x + width - 26., bottom, 24., "next", "↓");
+            f.center(
+                x + width / 2.,
+                bottom + 6.,
+                11.,
+                MUTED,
+                &format!(
+                    "{}/{}",
+                    (start + rows).div_ceil(PAGE),
+                    choices.len().div_ceil(PAGE)
+                ),
+            );
         }
     }
     fn panel_ui(&self, f: &mut Frame, w: f32, h: f32) {
@@ -820,13 +1013,7 @@ impl Ui {
             }
             return;
         }
-        let pw = if name == "device" {
-            690.
-        } else if name == "graph" {
-            330.
-        } else {
-            496.
-        };
+        let pw = if name == "graph" { 330. } else { 496. };
         let x = if name == "graph" {
             w - pw - 16.
         } else {
@@ -848,21 +1035,14 @@ impl Ui {
             "cal" => "Set calibration",
             "alarm" => "Recording alarm",
             "meter" => "Meter settings",
-            "device" => "Input",
-            "channel" => "Channel",
-            "layout" => "SPL meter layout",
             "note" => "Session note",
             "finish" => "Recording stopped",
             "close" => "End recording and close?",
-            "menu" => "Field",
-            "band" => "Banding",
-            "avg" => "Average",
-            "ppo" => "Spectrogram",
             "updates" => "Check for Updates",
             "restart" => "Install and restart? ",
             _ => "Field",
         };
-        f.text(a, y + 14., 16., WHITE, title);
+        f.strong(a, y + 14., 16., WHITE, title);
         f.btn(
             b - 65.,
             y + 10.,
@@ -871,7 +1051,7 @@ impl Ui {
             if name == "graph" { "Done" } else { "Close" },
         );
         let label =
-            |f: &mut Frame, i: usize, s: &str| f.text(a, d + i as f32 * 34. + 5., 12., MUTED, s);
+            |f: &mut Frame, i: usize, s: &str| f.strong(a, d + i as f32 * 34. + 5., 12., MUTED, s);
         let option = |f: &mut Frame, i: usize, s: &str, id: &str, t: &str| {
             label(f, i, s);
             let w = if name == "graph" { 143. } else { 230. };
@@ -883,32 +1063,6 @@ impl Ui {
         };
         let data = &self.l.prefs.data;
         match name {
-            "menu" => {
-                for (i, (id, s)) in [
-                    ("reports", "Reports…"),
-                    ("recent", "Reopen last session"),
-                    ("alarm", "Recording alarm…"),
-                    (
-                        "updates",
-                        if self.updates.offer.is_some() {
-                            "●  Update available"
-                        } else {
-                            "Check for Updates…"
-                        },
-                    ),
-                    ("close", "Close Field"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    f.btn(a, d + 36. * i as f32, pw - 34., id, s)
-                }
-                label(
-                    f,
-                    10,
-                    &format!("Field   {}    ·    GPL-3.0-or-later", crate::VERSION),
-                )
-            }
             "close" => {
                 label(f, 0, "Your flushed capture will be kept.");
                 f.btn(a, d + 50., 200., "confirm", "End and close");
@@ -1062,37 +1216,29 @@ impl Ui {
                     }
                 }
             }
-            _ => {
-                let choices = self.choices();
-                for (i, s) in choices.iter().enumerate().skip(self.scroll).take(12) {
-                    f.btn(
-                        a,
-                        d + 29. * (i - self.scroll) as f32,
-                        pw - 35.,
-                        &format!("pick{i}"),
-                        &short(s, ((pw - 40.) / 7.8) as usize),
-                    )
-                }
-                if choices.len() > 12 {
-                    f.btn(a, d + 352., 86., "back", "↑");
-                    f.center(
-                        x + pw / 2.,
-                        d + 358.,
-                        12.,
-                        MUTED,
-                        &format!(
-                            "{} – {} / {}",
-                            self.scroll + 1,
-                            (self.scroll + 12).min(choices.len()),
-                            choices.len()
-                        ),
-                    );
-                    f.btn(b - 86., d + 352., 86., "next", "↓")
-                }
-            }
+            _ => {}
         }
         if matches!(name, "meter" | "cal" | "alarm" | "note" | "finish") {
             f.btn(b - 133., d + 345., 133., "save", "Save")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::popup;
+    #[test]
+    fn dropdowns_stay_attached_and_clear_the_window_edges() {
+        for w in [960., 1120., 1440.] {
+            let [x, y, width, _] = popup([w - 49., 5., 39., 26.], w, 540., 238., 164.);
+            assert!(x <= w - 49. && x + width <= w - 4.);
+            assert_eq!(y, 34.);
+            let [x, y, _, height] = popup([115., 375., 110., 26.], w, 540., 110., 164.);
+            assert_eq!(x, 115.);
+            assert_eq!(y + height, 372.);
+            let [x, y, _, height] = popup([345., 42., 78., 26.], w, 540., 88., 350.);
+            assert_eq!((x, y), (345., 71.));
+            assert!(y + height < 540.);
         }
     }
 }

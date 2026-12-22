@@ -24,16 +24,43 @@ fn inside([x, y, w, h]: Rect, p: Pt) -> bool {
 fn bounds([x, y, w, h]: Rect) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
 }
-const BG: u32 = 0x090a0b;
+const BG: u32 = 0x090a0c;
 const PANEL: u32 = 0x101113;
-const SUB: u32 = 0x1d2024;
-const WHITE: u32 = 0xe4e1de;
-const MUTED: u32 = 0xadb1bb;
-const ORANGE: u32 = 0xff951b;
+const SUB: u32 = 0x1c1e22;
+const WHITE: u32 = 0xdedbd6;
+const MUTED: u32 = 0xaaaeb6;
+const ORANGE: u32 = 0xff8a00;
 const RED: u32 = 0xff5c5c;
+#[derive(Clone, Copy)]
+enum Face {
+    Normal,
+    Strong,
+    Meter,
+    Field { width: f32, tail: bool },
+}
+fn shape(w: &Window, text: String, size: f32, face: Face, c: u32) -> ShapedLine {
+    let mut font = font(if matches!(face, Face::Meter) {
+        "Kode Mono"
+    } else {
+        ".SystemUIFont"
+    });
+    if matches!(face, Face::Strong | Face::Meter) {
+        font.weight = FontWeight::SEMIBOLD;
+    }
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: rgb(c).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    w.text_system()
+        .shape_line(text.into(), px(size), &[run], None)
+}
 enum Paint {
     Box(Rect, u32),
-    Text(Pt, f32, u32, String, bool, f32),
+    Text(Pt, f32, u32, String, Face, f32),
     Line(Pt, Pt, u32),
     Image(Rect, Arc<RenderImage>),
 }
@@ -47,7 +74,7 @@ struct Frame {
 impl Draw for Frame {
     fn text(&mut self, x: f32, y: f32, size: f32, c: u32, s: &str) {
         self.ops
-            .push(Paint::Text((x, y), size, c, s.into(), false, 0.))
+            .push(Paint::Text((x, y), size, c, s.into(), Face::Normal, 0.))
     }
     fn line(&mut self, a: Pt, b: Pt, c: u32) {
         self.ops.push(Paint::Line(a, b, c))
@@ -145,35 +172,68 @@ impl Frame {
     }
     fn center(&mut self, x: f32, y: f32, sz: f32, c: u32, s: &str) {
         self.ops
-            .push(Paint::Text((x, y), sz, c, s.into(), false, 0.5))
+            .push(Paint::Text((x, y), sz, c, s.into(), Face::Normal, 0.5))
+    }
+    fn strong(&mut self, x: f32, y: f32, size: f32, c: u32, s: &str) {
+        self.ops
+            .push(Paint::Text((x, y), size, c, s.into(), Face::Strong, 0.))
+    }
+    fn field(&mut self, r: Rect, c: u32, s: &str, tail: bool) {
+        let [x, y, w, _] = r;
+        self.ops.push(Paint::Text(
+            (x + 8., y + 5.),
+            12.,
+            c,
+            s.into(),
+            Face::Field {
+                width: w - 16.,
+                tail,
+            },
+            0.,
+        ))
     }
     fn btn(&mut self, x: f32, y: f32, w: f32, id: &str, s: &str) {
         let r = [x, y, w, 26.];
         let active = id == "start" || id == "save";
         let hover = inside(r, self.pointer);
+        let checked = matches!(id, "hold" | "auto" | "colors") && s == "On";
         self.rect(
             r,
             if active {
-                ORANGE
+                if hover { 0xffad50 } else { 0xff921c }
+            } else if checked {
+                0x302317
             } else if hover {
-                0x35383c
+                0x292b30
             } else {
                 SUB
             },
         );
-        self.center(
-            x + w / 2.,
-            y + 5.,
-            12.,
-            if active {
-                BG
+        if matches!(id, "device" | "channel" | "layout" | "band" | "avg" | "ppo")
+            || controls::selector(id)
+        {
+            self.field([x, y, w - 13., 26.], WHITE, s, false);
+            self.center(x + w - 11., y + 5., 12., MUTED, "▾");
+        } else {
+            let c = if active {
+                PANEL
+            } else if checked {
+                0xff9f2a
             } else if id == "end" {
                 RED
             } else {
                 WHITE
-            },
-            s,
-        );
+            };
+            let face = if active { Face::Strong } else { Face::Normal };
+            self.ops.push(Paint::Text(
+                (x + w / 2., y + 5.),
+                12.,
+                c,
+                s.into(),
+                face,
+                0.5,
+            ));
+        }
         self.hit(r, id)
     }
     fn paint(self, w: &mut Window, cx: &mut App) {
@@ -196,16 +256,24 @@ impl Frame {
                         w.paint_path(p, rgb(c))
                     }
                 }
-                Paint::Text((x, y), size, c, s, mono, align) => {
-                    let run = TextRun {
-                        len: s.len(),
-                        font: font(if mono { "Kode Mono" } else { ".SystemUIFont" }),
-                        color: rgb(c).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let line = w.text_system().shape_line(s.into(), px(size), &[run], None);
+                Paint::Text((x, y), size, c, s, face, align) => {
+                    let mut line = shape(w, s, size, face, c);
+                    if let Face::Field { width, tail } = face
+                        && line.width() > px(width)
+                    {
+                        // Fit shaped glyphs, including wide Unicode device names. Keep
+                        // the insertion end visible when entering session metadata.
+                        let room = px(width) - shape(w, "…".into(), size, face, c).width();
+                        let cut = line
+                            .index_for_x(if tail { line.width() - room } else { room })
+                            .unwrap_or(0);
+                        let text = if tail {
+                            format!("…{}", &line.text[cut..].chars().skip(1).collect::<String>())
+                        } else {
+                            format!("{}…", &line.text[..cut])
+                        };
+                        line = shape(w, text, size, face, c);
+                    }
                     let _ = line.paint(
                         point(px(x) - line.width() * align, px(y)),
                         px(size * 1.25),
@@ -237,6 +305,8 @@ pub struct Ui {
     scroll: usize,
     slot: usize,
     choice: usize,
+    submenu: String,
+    highlighted: usize,
     drag: String,
     plot: Rect,
     report: Option<Report>,
@@ -286,6 +356,8 @@ impl Ui {
             scroll: 0,
             slot: 0,
             choice: 0,
+            submenu: String::new(),
+            highlighted: 0,
             drag: String::new(),
             plot: [0.; 4],
             report: None,
@@ -368,7 +440,12 @@ impl Ui {
                 let path = if self.mode == 2 {
                     "Field-spectrogram.png"
                 } else {
-                    "Field-live.png"
+                    match self.panel.as_str() {
+                        "device" => "Field-device.png",
+                        "menu" => "Field-menu.png",
+                        "graph" => "Field-graph.png",
+                        _ => "Field-live.png",
+                    }
                 };
                 let window = cx.windows()[0];
                 window
@@ -380,6 +457,17 @@ impl Ui {
                     self.mode = 0;
                     cx.notify();
                     return 500;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(next) = match self.panel.as_str() {
+                    "" => Some("device"),
+                    "device" => Some("menu"),
+                    "menu" => Some("graph"),
+                    _ => None,
+                } {
+                    self.show(next);
+                    cx.notify();
+                    return 400;
                 }
             }
             println!("PASS Field GPUI, FFT, history, meters");
@@ -398,20 +486,20 @@ impl Ui {
     }
     pub fn close(&mut self) -> bool {
         if self.l.locked() {
-            self.panel = "close".into();
+            self.show("close");
             false
         } else {
             true
         }
     }
-    fn screen(&mut self, f: &mut Frame, w: f32, h: f32, dpr: f32) {
+    fn screen(&mut self, f: &mut Frame, w: f32, h: f32, dpr: f32, device_width: f32, cw: f32) {
         let l = &self.l;
         let e = &l.e;
         f.rect([0., 0., w, h], BG);
         for (i, n) in [9., 18., 24., 16., 8.].iter().enumerate() {
             f.rect([11. + i as f32 * 5., 18. - n / 2., 2., *n], ORANGE)
         }
-        f.text(41., 7., 18., WHITE, "FIELD");
+        f.strong(41., 7., 18., WHITE, "FIELD");
         for (i, (s, x, b)) in [
             ("Split", 96., 52.),
             ("RTA", 148., 50.),
@@ -422,13 +510,20 @@ impl Ui {
         .enumerate()
         {
             let on = i == self.mode;
-            f.center(x + b / 2., 10., 12., if on { ORANGE } else { MUTED }, s);
+            f.ops.push(Paint::Text(
+                (x + b / 2., 10.),
+                12.,
+                if on { 0xff9b33 } else { MUTED },
+                s.to_string(),
+                Face::Strong,
+                0.5,
+            ));
             f.hit([*x, 1., *b, 32.], &format!("mode{i}"));
             if on {
                 f.rect([*x, 31., *b, 2.], ORANGE)
             }
         }
-        f.text(w - 375., 10., 12., MUTED, l.status());
+        f.strong(w - 375., 10., 12., MUTED, l.status());
         if l.log.is_some() {
             f.btn(w - 225., 5., 78., "note", "Add note");
             f.btn(w - 141., 5., 86., "end", "■   End")
@@ -457,33 +552,26 @@ impl Ui {
             f.rect([w - 15., 5., 5., 5.], ORANGE)
         }
         f.rect([8., 37., w - 16., 37.], PANEL);
-        f.text(16., 47., 12., WHITE, "Input");
-        let dw = w - 695.;
-        let name = short(&l.dev.name, ((dw - 26.) / 7.) as usize);
-        f.btn(55., 42., dw, "device", &format!("{name}  ▾"));
-        f.btn(
-            61. + dw,
-            42.,
-            86.,
-            "channel",
-            &format!("Ch {}  ▾", l.ch + 1),
-        );
+        f.strong(16., 47., 12., WHITE, "Input");
+        let dw = device_width.clamp(160., 360.).min(w - 609. - cw);
+        f.btn(55., 42., dw, "device", &l.dev.name);
+        f.btn(61. + dw, 42., cw, "channel", &format!("Ch {}", l.ch + 1));
         f.text(
-            154. + dw,
+            68. + dw + cw,
             47.,
             11.,
             MUTED,
             &format!("{} kHz", e.rate as f32 / 1000.),
         );
-        f.btn(218. + dw, 42., 65., "refresh", "Refresh");
-        f.text(w - 398., 48., 11., ORANGE, &l.caltext());
+        f.btn(132. + dw + cw, 42., 65., "refresh", "Refresh");
+        f.strong(w - 398., 48., 11., ORANGE, &l.caltext());
         f.btn(w - 226., 42., 84., "cal", "Calibrate");
         f.btn(
             w - 136.,
             42.,
             67.,
             "layout",
-            &format!("{}-up ▾", e.slots.len()),
+            &format!("{}-up", e.slots.len()),
         );
         f.btn(w - 63., 42., 55., "reset", "Reset");
         let count = e.slots.len();
@@ -505,7 +593,7 @@ impl Ui {
             f.rect(r, PANEL);
             f.hit(r, &format!("meter{i}"));
             let label = s.label();
-            f.text(x + 10., y + 6., 12., WHITE, &format!("{label}  ▾"));
+            f.strong(x + 10., y + 6., 14., WHITE, &format!("{label}  ▾"));
             f.hit(
                 [
                     if compact { x + 8. } else { x + mw - 96. },
@@ -548,7 +636,7 @@ impl Ui {
                     if v >= b {
                         c = RED
                     } else if v >= a {
-                        c = ORANGE
+                        c = 0xffc04d
                     }
                 }
             }
@@ -596,7 +684,7 @@ impl Ui {
                 fs,
                 c,
                 value,
-                true,
+                Face::Meter,
                 1.,
             ));
             f.center(
@@ -617,8 +705,8 @@ impl Ui {
                 })
                 .unwrap_or(0.)
                 .clamp(0., 1.) as f32;
-            f.rect([x + 9., y + mh - 11., mw - 22., 2.], 0x292a2d);
-            f.rect([x + 9., y + mh - 11., (mw - 22.) * frac, 2.], COLORS[i])
+            f.rect([x + 9., y + mh - 11., mw - 22., 3.], 0x282b30);
+            f.rect([x + 9., y + mh - 11., (mw - 22.) * frac, 3.], COLORS[i])
         }
         let top = 78. + mh * rows;
         let height = (h - top - 24.) / if self.mode == 0 { 2. } else { 1. };
@@ -630,11 +718,11 @@ impl Ui {
             "Field"
         };
         f.text(9., h - 20., 11., MUTED, status);
-        f.text(
+        f.strong(
             w - 77.,
             h - 20.,
             12.,
-            WHITE,
+            ORANGE,
             &format!(
                 "{:02}:{:02}:{:02}",
                 e.elapsed / e.rate / 3600,
@@ -674,6 +762,11 @@ impl Ui {
         if f.software_fills {
             f.trim_backdrops();
         }
+        if self.panel.is_empty() && device_width > dw && inside([55., 42., dw, 26.], self.ptr) {
+            let tip = [55., 71., (device_width - 12.).min(w - 66.), 26.];
+            f.rect(tip, 0x35383c);
+            f.field(tip, WHITE, &self.l.dev.name, false);
+        }
         self.overlay(f, w, h);
     }
 }
@@ -708,6 +801,20 @@ impl Render for Ui {
             size.width.into(),
             size.height.into(),
             w.scale_factor(),
+            f32::from(shape(w, self.l.dev.name.clone(), 12., Face::Normal, WHITE).width()).ceil()
+                + 32.,
+            f32::from(
+                shape(
+                    w,
+                    format!("Ch {}", self.l.dev.channels),
+                    12.,
+                    Face::Normal,
+                    WHITE,
+                )
+                .width(),
+            )
+            .ceil()
+                + 34.,
         );
         self.hits = std::mem::take(&mut f.hits);
         if let Some(prev) = self.last_image.take() {
@@ -772,6 +879,7 @@ impl Render for Ui {
                         3
                     })
                     .min(s.max_scroll());
+                s.keep_visible();
                 cx.notify()
             }))
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
@@ -841,17 +949,14 @@ impl Ui {
         let opts = &p.data["plot"];
         let axis = opts["Axis"].as_str().unwrap();
         f.rect([8., t, w - 16., height - 5.], PANEL);
-        f.text(18., t + 13., 13., WHITE, "RTA");
+        f.strong(18., t + 13., 13., WHITE, "RTA");
         let n = PPO[p.idx("band").min(5)];
         f.btn(
             61.,
             t + 8.,
             88.,
             "band",
-            &format!(
-                "{} oct ▾",
-                if n == 1 { "1".into() } else { format!("1/{n}") }
-            ),
+            &format!("{} oct", if n == 1 { "1".into() } else { format!("1/{n}") }),
         );
         f.text(159., t + 14., 11., MUTED, "Average");
         f.btn(
@@ -859,7 +964,7 @@ impl Ui {
             t + 8.,
             74.,
             "avg",
-            &format!("{}  ▾", ["Fast", "Slow", "None"][p.idx("avg").min(2)]),
+            ["Fast", "Slow", "None"][p.idx("avg").min(2)],
         );
         f.btn(w - 143., t + 8., 126., "graph", "Graph settings");
         let rect = [62., t + 44., w - 91., height - 72.];
@@ -946,14 +1051,8 @@ impl Ui {
         let paused = s.frozen.is_some();
         let back = s.back;
         f.rect([8., t, w - 16., height - 5.], PANEL);
-        f.text(18., t + 13., 13., WHITE, "Spectrogram");
-        f.btn(
-            115.,
-            t + 8.,
-            110.,
-            "ppo",
-            &format!("{} pts/oct ▾", hist.ppo),
-        );
+        f.strong(18., t + 13., 13., WHITE, "Spectrogram");
+        f.btn(115., t + 8., 110., "ppo", &format!("{} pts/oct", hist.ppo));
         f.btn(
             232.,
             t + 8.,
