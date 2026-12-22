@@ -449,9 +449,12 @@ impl Ui {
             }
         }
         if k.key == "tab" {
-            let fields: Vec<_> = (0..self.fields.len())
+            let mut fields: Vec<_> = (0..self.fields.len())
                 .filter(|&i| self.editable(i))
                 .collect();
+            if self.panel == "graph" {
+                fields.swap(3, 4);
+            }
             if !fields.is_empty() {
                 let at = fields.iter().position(|i| Some(*i) == self.edit);
                 self.edit = Some(
@@ -1166,7 +1169,7 @@ impl Ui {
         let dose = name == "meter" && matches!(self.fields[0].as_str(), "NIOSH" | "OSHA PEL");
         let leq = name == "meter" && self.fields[0] == "Leq";
         let ph = match name {
-            "graph" => 275.,
+            "graph" => 352.,
             "meter" if dose => 173.,
             "meter" if leq => 310.,
             "meter" => 276.,
@@ -1174,7 +1177,11 @@ impl Ui {
             "note" | "alarm" => 172.,
             "close" | "restart" => 155.,
             "cal" => 303.,
-            "updates" if TAG.is_none() => 140.,
+            "updates" if TAG.is_none() => 122.,
+            "updates" => {
+                202. + self.notes().len().min(10) as f32 * 18.
+                    + if self.updates.busy() { 0. } else { 42. }
+            }
             _ => 456.,
         };
         let pw = if name == "graph" { 470. } else { 496. };
@@ -1200,35 +1207,38 @@ impl Ui {
             };
             let col = |i: usize| a + i as f32 * 149.;
             f.strong(a, y + 12., 16., WHITE, "Graph settings");
+            f.strong(a, y + 46., 13., ORANGE, "RTA");
             for (i, k) in ["Axis", "Style", "Scale"].iter().enumerate() {
-                f.text(col(i), y + 43., 12., WHITE, k);
-                f.btn(col(i), y + 62., 136., k, plot[k].as_str().unwrap())
+                f.text(col(i), y + 69., 12., WHITE, k);
+                f.btn(col(i), y + 87., 136., k, plot[k].as_str().unwrap());
             }
-            for (i, k) in [
-                format!("Top {unit}"),
-                format!("Bottom {unit}"),
-                "History (s)".into(),
-                "Floor dBFS".into(),
-                "Ceiling dBFS".into(),
-            ]
-            .iter()
-            .enumerate()
+            for (i, k) in [format!("Top {unit}"), format!("Bottom {unit}")]
+                .iter()
+                .enumerate()
             {
-                let row = y + 102. + (i / 3) as f32 * 58.;
-                f.text(col(i % 3), row, 12., WHITE, k);
-                self.input(f, col(i % 3), row + 18., 136., i);
+                f.text(col(i), y + 122., 12., WHITE, k);
+                self.input(f, col(i), y + 140., 136., i)
             }
             let hold = data["rtaPeakHold"].as_f64().unwrap_or(0.) > 0.;
-            f.text(col(2), y + 160., 12., WHITE, "Hold time");
+            f.text(col(2), y + 122., 12., WHITE, "Peak hold");
+            f.btn(col(2), y + 140., 56., "hold", &on(hold));
             let duration = format!("{} s", data["rtaPeakDuration"]);
+            let dx = col(2) + 62.;
             if hold {
-                f.btn(col(2), y + 178., 136., "seconds", &duration)
+                f.btn(dx, y + 140., 74., "seconds", &duration);
             } else {
-                f.rect([col(2), y + 178., 136., 26.], SUB);
-                f.field([col(2), y + 178., 136., 26.], 0x81858d, &duration, false);
+                f.rect([dx, y + 140., 74., 26.], SUB);
+                f.field([dx, y + 140., 74., 26.], 0x81858d, &duration, false);
             }
-            f.text(a, bottom + 5., 12., WHITE, "RTA peak hold");
-            f.btn(a + 101., bottom, 56., "hold", &on(hold));
+            f.rect([a, y + 187., b - a, 1.], 0x34373b);
+            f.strong(a, y + 203., 13., ORANGE, "Spectrogram");
+            for (col_id, (i, k)) in [(2, "History (s)"), (4, "Ceiling dBFS"), (3, "Floor dBFS")]
+                .iter()
+                .enumerate()
+            {
+                f.text(col(col_id), y + 228., 12., WHITE, k);
+                self.input(f, col(col_id), y + 246., 136., *i)
+            }
             f.btn(b - 85., bottom, 85., "graph-done", "Done");
             return;
         }

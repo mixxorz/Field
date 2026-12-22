@@ -202,19 +202,13 @@ impl Frame {
                 id,
                 "device" | "channel" | "layout" | "reset" | "cal" | "refresh"
             );
-        let quiet = matches!(
-            id,
-            "menu" | "graph" | "refresh" | "reset" | "record" | "cal" | "reload" | "latest"
-        ) || (id == "pause" && s == "Pause");
         let hover = !disabled && inside(r, self.pointer);
         let checked = matches!(id, "hold" | "auto" | "colors") && s == "On";
         let checked = checked || id == "end" || (id == "pause" && s == "Resume");
         if active {
             self.rect(r, if hover { 0xffad50 } else { 0xff921c });
-        } else if hover || !quiet {
-            if !quiet {
-                self.rect(r, if checked { 0x694623 } else { 0x303238 })
-            }
+        } else {
+            self.rect(r, if checked { 0x694623 } else { 0x393c41 });
             self.rect(
                 [x + 1., y + 1., w - 2., 24.],
                 if checked {
@@ -232,8 +226,6 @@ impl Frame {
             RED
         } else if checked {
             0xff9f2a
-        } else if quiet {
-            0xc1c4ca
         } else {
             WHITE
         };
@@ -460,7 +452,10 @@ impl Ui {
             }
             #[cfg(any(windows, target_os = "macos"))]
             {
+                let six = self.l.e.slots.len() == 6;
                 let view = match (self.mode, self.panel.as_str()) {
+                    (0, "") if six => "compact",
+                    (3, _) if six => "meters-six",
                     (2, _) => "spectrogram",
                     (1, _) => "rta",
                     (3, _) => "meters",
@@ -490,6 +485,12 @@ impl Ui {
                     "updates" => Some((0, "report")),
                     "report" => Some((1, "")),
                     "rta" => Some((3, "")),
+                    "meters" if tour => {
+                        self.l.prefs.data["meterLayout"] = serde_json::json!(5);
+                        self.l.reset();
+                        Some((0, ""))
+                    }
+                    "compact" => Some((3, "")),
                     _ => None,
                 };
                 if let Some((mode, panel)) = next {
@@ -528,7 +529,7 @@ impl Ui {
             true
         }
     }
-    fn screen(&mut self, f: &mut Frame, w: f32, h: f32, dpr: f32, device_width: f32, cw: f32) {
+    fn screen(&mut self, f: &mut Frame, w: f32, h: f32, dpr: f32, window: &Window) {
         let l = &self.l;
         let e = &l.e;
         f.locked = l.locked();
@@ -547,6 +548,7 @@ impl Ui {
         .enumerate()
         {
             let on = i == self.mode;
+            f.rect([x + 1., 5., b - 2., 26.], if on { 0x302317 } else { SUB });
             f.ops.push(Paint::Text(
                 (x + b / 2., 10.),
                 12.,
@@ -597,18 +599,24 @@ impl Ui {
         }
         f.rect([8., 37., w - 16., 37.], PANEL);
         f.strong(16., 47., 12., WHITE, "Input");
-        let dw = device_width.clamp(160., 360.).min(w - 609. - cw);
+        let measure =
+            |s: String, sz, face| f32::from(shape(window, s, sz, face, WHITE).width()).ceil();
+        let device_width = measure(l.dev.name.clone(), 12., Face::Normal) + 32.;
+        let cw = measure(format!("Ch {}", l.dev.channels), 12., Face::Normal) + 34.;
+        let rate = format!("{} kHz", e.rate as f32 / 1000.);
+        let rate_width = measure(rate.clone(), 11., Face::Normal);
+        let cal = l.caltext();
+        let cal_x = w - 232. - measure(cal.clone(), 11., Face::Strong);
+        // Reserve the actual label widths and six-pixel control gaps.
+        let dw = (device_width + 22.)
+            .clamp(202., 390.)
+            .min(cal_x - 61. - cw - rate_width - 89.);
         f.btn(55., 42., dw, "device", &l.dev.name);
         f.btn(61. + dw, 42., cw, "channel", &format!("Ch {}", l.ch + 1));
-        f.text(
-            68. + dw + cw,
-            47.,
-            11.,
-            MUTED,
-            &format!("{} kHz", e.rate as f32 / 1000.),
-        );
-        f.btn(132. + dw + cw, 42., 65., "refresh", "Refresh");
-        f.strong(w - 398., 48., 11., ORANGE, &l.caltext());
+        let rate_x = 67. + dw + cw;
+        f.text(rate_x, 47., 11., MUTED, &rate);
+        f.btn(rate_x + rate_width + 6., 42., 65., "refresh", "Refresh");
+        f.strong(cal_x, 48., 11., ORANGE, &cal);
         f.btn(w - 226., 42., 84., "cal", "Calibrate");
         f.btn(
             w - 136.,
@@ -621,7 +629,8 @@ impl Ui {
         let count = e.slots.len();
         let cols = if count == 4 { 2 } else { count.min(3) };
         let rows = count.div_ceil(cols) as f32;
-        let compact = rows > 1. && self.mode != 3;
+        let two_rows = rows > 1.;
+        let compact = two_rows && self.mode != 3;
         let mh = if self.mode == 3 {
             (h - 104.) / rows
         } else if compact {
@@ -640,34 +649,48 @@ impl Ui {
             if !l.locked() {
                 f.hit(r, &format!("meter{i}"));
             }
-            let label = s.label();
+            let right = x + r[2] - 10.;
+            let label = format!("{}  ▾", s.label());
+            let label_size = if compact { 12. } else { 13. };
+            let label_w = measure(label.clone(), label_size, Face::Strong) + 16.;
+            f.rect([x + 9., y + 4., label_w, 22.], 0x35383d);
+            f.rect([x + 10., y + 5., label_w - 2., 20.], SUB);
             f.strong(
-                x + 10.,
-                y + 6.,
-                if compact { 13. } else { 15. },
+                x + 17.,
+                y + 7.,
+                label_size,
                 if l.locked() { 0x81858d } else { WHITE },
-                &format!("{label}  ▾"),
-            );
-            f.hit(
-                [
-                    if compact { x + 8. } else { x + mw - 96. },
-                    y + if compact { 25. } else { 3. },
-                    89.,
-                    21.,
-                ],
-                &format!("max{i}"),
+                &label,
             );
             let max = m
                 .maximum
                 .map(|n| format!("Max {n:.1}"))
                 .unwrap_or("Max —".into());
-            f.text(
-                if compact { x + 10. } else { x + mw - 94. },
-                y + if compact { 27. } else { 6. },
+            let max_x = if two_rows { x + 10. } else { right };
+            let max_y = if compact {
+                y + 30.
+            } else if two_rows {
+                y + mh - 31.
+            } else {
+                y + 7.
+            };
+            f.hit(
+                [
+                    if two_rows { max_x } else { right - 88. },
+                    max_y - 3.,
+                    88.,
+                    20.,
+                ],
+                &format!("max{i}"),
+            );
+            f.ops.push(Paint::Text(
+                (max_x, max_y),
                 11.,
                 MUTED,
-                &max,
-            );
+                max,
+                Face::Normal,
+                if two_rows { 0. } else { 1. },
+            ));
             let unit = s.units(e.offset.is_some());
             let mut c = WHITE;
             let mut detail = unit.to_owned();
@@ -714,51 +737,61 @@ impl Ui {
                     }
                 })
                 .unwrap_or("—".into());
-            let fs = if compact {
+            // Measure the whole signed format in the same face as the reading.
+            // The card edge and decimal anchor never depend on the live value.
+            let format = if s.dose() { "-999.999" } else { "-999.9" };
+            let available = if compact {
+                (right - x - label_w - 25.).min(mw - 140.)
+            } else {
+                mw - 28.
+            };
+            let preferred = if compact {
                 30.
             } else if self.mode == 3 {
-                134_f32.min((mw - 36.) / if s.dose() { 5.8 } else { 4.1 })
+                134.
             } else if h < 640. {
                 36.
             } else {
                 62.
             };
-            let center = x + mw / 2. + if compact { 64. } else { 0. };
-            // Kode Mono has a 0.6 em advance. Keep four whole cells,
-            // including the sign, to the left of the decimal point.
-            let digits = value.contains('.');
-            let anchor = if digits {
-                center + fs * if s.dose() { 2.4 } else { 1.8 }
+            let fs = f32::min(
+                preferred,
+                (available * 100. / measure(format.into(), 100., Face::Meter)).floor(),
+            );
+            let center = x + r[2] / 2.;
+            let box_width = measure(format.into(), fs, Face::Meter);
+            let number_right = if two_rows {
+                right
             } else {
-                center
+                center + box_width / 2.
             };
-            let room = if self.mode == 3 {
-                (mh - 64. - fs * 1.25).max(0.)
+            let number_y = if compact {
+                y + 1.
+            } else if self.mode == 3 {
+                y + (r[3] - fs * 1.25 - 22.) / 2.
             } else {
-                0.
+                y + mh / 2. - fs * 0.67 - 3.
+            };
+            let label_y = if self.mode == 3 {
+                number_y + fs * 1.25 + 5.
+            } else {
+                y + mh - 29.
             };
             f.ops.push(Paint::Text(
-                (
-                    anchor,
-                    if compact {
-                        y + 1.
-                    } else {
-                        y + mh / 2. - fs * 0.67 - 3. - room * 0.45
-                    },
-                ),
+                (number_right, number_y),
                 fs,
                 c,
                 value,
                 Face::Meter,
-                if digits { 1. } else { 0.5 },
+                1.,
             ));
             f.ops.push(Paint::Text(
-                (center, y + mh - 29. - room * 0.45),
+                (if two_rows { right } else { center }, label_y),
                 if compact { 10. } else { 12. },
                 0xaaafb7,
                 detail,
                 Face::Strong,
-                0.5,
+                if two_rows { 1. } else { 0.5 },
             ));
             let frac = m
                 .display
@@ -871,20 +904,7 @@ impl Render for Ui {
             size.width.into(),
             size.height.into(),
             w.scale_factor(),
-            f32::from(shape(w, self.l.dev.name.clone(), 12., Face::Normal, WHITE).width()).ceil()
-                + 32.,
-            f32::from(
-                shape(
-                    w,
-                    format!("Ch {}", self.l.dev.channels),
-                    12.,
-                    Face::Normal,
-                    WHITE,
-                )
-                .width(),
-            )
-            .ceil()
-                + 34.,
+            w,
         );
         self.hits = std::mem::take(&mut f.hits);
         if let Some(prev) = self.last_image.take() {
