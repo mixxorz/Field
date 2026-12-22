@@ -548,7 +548,6 @@ impl Ui {
         .enumerate()
         {
             let on = i == self.mode;
-            f.rect([x + 1., 5., b - 2., 26.], if on { 0x302317 } else { SUB });
             f.ops.push(Paint::Text(
                 (x + b / 2., 10.),
                 12.,
@@ -629,8 +628,7 @@ impl Ui {
         let count = e.slots.len();
         let cols = if count == 4 { 2 } else { count.min(3) };
         let rows = count.div_ceil(cols) as f32;
-        let two_rows = rows > 1.;
-        let compact = two_rows && self.mode != 3;
+        let compact = rows > 1. && self.mode != 3;
         let mh = if self.mode == 3 {
             (h - 104.) / rows
         } else if compact {
@@ -653,8 +651,10 @@ impl Ui {
             let label = format!("{}  ▾", s.label());
             let label_size = if compact { 12. } else { 13. };
             let label_w = measure(label.clone(), label_size, Face::Strong) + 16.;
-            f.rect([x + 9., y + 4., label_w, 22.], 0x35383d);
-            f.rect([x + 10., y + 5., label_w - 2., 20.], SUB);
+            let trigger = [x + 9., y + 4., label_w, 22.];
+            if self.panel.is_empty() && !l.locked() && inside(trigger, self.ptr) {
+                f.rect(trigger, 0x292b30);
+            }
             f.strong(
                 x + 17.,
                 y + 7.,
@@ -666,17 +666,11 @@ impl Ui {
                 .maximum
                 .map(|n| format!("Max {n:.1}"))
                 .unwrap_or("Max —".into());
-            let max_x = if two_rows { x + 10. } else { right };
-            let max_y = if compact {
-                y + 30.
-            } else if two_rows {
-                y + mh - 31.
-            } else {
-                y + 7.
-            };
+            let max_x = if compact { x + 10. } else { right };
+            let max_y = if compact { y + mh - 29. } else { y + 7. };
             f.hit(
                 [
-                    if two_rows { max_x } else { right - 88. },
+                    if compact { max_x } else { right - 88. },
                     max_y - 3.,
                     88.,
                     20.,
@@ -689,7 +683,7 @@ impl Ui {
                 MUTED,
                 max,
                 Face::Normal,
-                if two_rows { 0. } else { 1. },
+                if compact { 0. } else { 1. },
             ));
             let unit = s.units(e.offset.is_some());
             let mut c = WHITE;
@@ -737,9 +731,19 @@ impl Ui {
                     }
                 })
                 .unwrap_or("—".into());
-            // Measure the whole signed format in the same face as the reading.
-            // The card edge and decimal anchor never depend on the live value.
-            let format = if s.dose() { "-999.999" } else { "-999.9" };
+            // Center a typical reading. The sign and hundreds extend left,
+            // so allow the full left extent on both sides of the center.
+            let (full, typical) = if s.dose() {
+                ("-999.999", "99.999")
+            } else {
+                ("-999.9", "99.9")
+            };
+            let full_width = measure(full.into(), 100., Face::Meter);
+            let required = if compact {
+                full_width
+            } else {
+                2. * full_width - measure(typical.into(), 100., Face::Meter)
+            };
             let available = if compact {
                 (right - x - label_w - 25.).min(mw - 140.)
             } else {
@@ -754,16 +758,12 @@ impl Ui {
             } else {
                 62.
             };
-            let fs = f32::min(
-                preferred,
-                (available * 100. / measure(format.into(), 100., Face::Meter)).floor(),
-            );
+            let fs = f32::min(preferred, (available * 100. / required).floor());
             let center = x + r[2] / 2.;
-            let box_width = measure(format.into(), fs, Face::Meter);
-            let number_right = if two_rows {
+            let number_right = if compact {
                 right
             } else {
-                center + box_width / 2.
+                center + measure(typical.into(), fs, Face::Meter) / 2.
             };
             let number_y = if compact {
                 y + 1.
@@ -786,12 +786,12 @@ impl Ui {
                 1.,
             ));
             f.ops.push(Paint::Text(
-                (if two_rows { right } else { center }, label_y),
+                (if compact { right } else { center }, label_y),
                 if compact { 10. } else { 12. },
                 0xaaafb7,
                 detail,
                 Face::Strong,
-                if two_rows { 1. } else { 0.5 },
+                if compact { 1. } else { 0.5 },
             ));
             let frac = m
                 .display
