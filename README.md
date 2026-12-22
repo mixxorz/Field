@@ -2,6 +2,16 @@
 
 A single-input desktop sound analyzer for macOS and Windows. This working build is for evaluation. It is not a certified instrument. Do not rely on it for hearing protection, legal limits, or compliance decisions. Demo uses synthetic data and never reads a microphone.
 
+## Platform support
+
+**First-class targets** are Apple silicon Macs running macOS 14 or later and Windows 11 x64 PCs with a working graphics driver and hardware acceleration. Integrated graphics are fine. Validate performance on physical machines with typical Core Audio inputs on Mac and ASIO inputs on Windows. Where available, check SoundGrid routing through channel 44.
+
+**Intel Macs** remain in the Universal 2 app at the same macOS 14 minimum while compatibility is inexpensive to maintain. Intel performance alone does not block releases.
+
+**Linux** is for CI only. We do not distribute or support a Linux desktop app. Windows on Arm, mobile and browser versions are deferred.
+
+**VMs without a GPU, Windows Server and software-rendered Remote Desktop sessions** are outside our performance targets. Compatibility checks there are best effort. Their results do not gate releases. See [how to interpret benchmarks](PERFORMANCE.md#interpreting-results).
+
 ## Live response
 
 Field uses FFT 14 for the RTA at every rate, a 16,384-sample Hann window (341 ms and 2.93 Hz per bin at 48 kHz). Fresh profiles use 1/24 octave and Fast averaging. Saved banding and averaging carry over. Change octave banding or choose **Average → None** for the quickest visual response. Fast and Slow use first-order exponential averaging of band power with time constants of 125 ms and 1 s respectively (Smaart v8.1 User Guide, Chapter 1, PDF p. 33). None displays the latest FFT without inter-frame averaging. These controls do not change SPL response or spectrogram history.

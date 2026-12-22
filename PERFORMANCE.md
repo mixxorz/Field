@@ -1,5 +1,11 @@
 # Field 0.8 port measurements
 
+## Interpreting results
+
+Use physical machines to validate the [first-class platforms](README.md#platform-support). Every benchmark report should identify the hardware or VM, OS, active renderer and adapter, workload (input, view, history, window size and display scale), and anything unverified. Mark unknowns explicitly.
+
+The [Windows CI trace](https://github.com/mixxorz/Field/actions/runs/50946183328/job/157274349259) ran in a Windows Server 2025 VM. GPUI used Direct3D 11 with the Microsoft Basic Render Driver (WARP), which renders on the CPU. The 48 kHz Demo ran in Split at 960 × 640 and 1× scale with 4 s and 300 s of visible history. These results show software-renderer compatibility and help diagnose drawing costs. They cannot predict Windows 11 GPU performance. We do not use these results to gate releases. Hosted Mac runs also leave physical hardware performance unverified. Demo does not exercise Core Audio, ASIO or SoundGrid capture.
+
 ## Controlled Linux replay
 
 The software-rendered GPUI run is slower than Qt. On a subsequent 6 s live Split sample at four seconds, per-thread /proc CPU ticks for Mesa llvmpipe workers were 1,309 of 1,474 at 1× and 2,098 of 2,196 at 2×. Both programs ran under Xvfb. GPUI used Vulkan on the CPU (lavapipe). This host's CPU quota was four cores. This is a useful software-rendering stress case. It cannot predict Apple Silicon, Metal, Direct3D, or physical audio latency.
