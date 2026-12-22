@@ -436,9 +436,9 @@ fn report_range_uses_utc_and_selectable_event_pages() {
     let has = |v: &[u8]| bytes.windows(v.len()).any(|w| w == v);
     assert!(has(b"/ToUnicode") && has(b"/FontFile2") && has(b"/Count 5"));
     assert!(!has(b"/Subtype /Image"));
-    // Independent reader where Poppler is installed. No runtime requirement.
+    // Poppler and Xpdf have different default encodings and line grouping.
     let result = std::process::Command::new("pdftotext")
-        .arg("-layout")
+        .args(["-enc", "UTF-8", "-raw"])
         .arg(&pdf)
         .arg("-")
         .output();
@@ -451,12 +451,17 @@ fn report_range_uses_utc_and_selectable_event_pages() {
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     let pages: Vec<_> = text.split('\x0c').collect();
-    assert!(pages[0].lines().next().unwrap().trim() == "Sound check");
+    assert!(pages[0].contains("Sound check"));
     for page in &pages[..3] {
-        assert!(
-            page.lines()
-                .any(|line| line.contains("23:59:45") && line.contains("00:00:14"))
-        );
+        // Interior ticks cannot come from the start/end metadata.
+        for tick in [
+            "23:59:45", "23:59:50", "23:59:56", "00:00:02", "00:00:08", "00:00:14",
+        ] {
+            assert!(
+                page.split_whitespace().any(|word| word == tick),
+                "Missing UTC tick {tick}"
+            );
+        }
     }
     assert!(!text.contains("Outside selection"));
     assert_eq!(pages[3].matches("Café déjà vu").count(), 29);
