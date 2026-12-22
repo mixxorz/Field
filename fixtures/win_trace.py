@@ -66,6 +66,8 @@ def trace_backend(folder):
                 "text"=>matches!(&op, Paint::Text(..)),
                 _=>false,
             } {continue;}""")
+    if "f.trim_backdrops();" in text:
+        edit("f.trim_backdrops();", 'if std::env::var("OMIT").unwrap()!="trim" {f.trim_backdrops();}')
     if "software_fills" in text:
         edit("software_fills: cfg!(windows)", 'software_fills: std::env::var("OMIT").unwrap()=="parity" || cfg!(windows)')
         edit("        let begin = Instant::now();", """

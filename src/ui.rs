@@ -83,7 +83,58 @@ fn paint_swatch(w: &mut Window, [x, y, width, height]: Rect, color: u32) -> bool
     .is_ok()
 }
 
+// Keep a one-point overlap under each opaque cover. This avoids exposing
+// seams if the remaining strips round differently at fractional DPI.
+fn subtract_panel([x, y, w, h]: Rect, [a, b, u, v]: Rect, out: &mut Vec<Rect>) {
+    let left = x.max(a + 1.);
+    let top = y.max(b + 1.);
+    let right = (x + w).min(a + u - 1.);
+    let bottom = (y + h).min(b + v - 1.);
+    if left >= right || top >= bottom {
+        out.push([x, y, w, h]);
+        return;
+    }
+    for r in [
+        [x, y, w, top - y],
+        [x, bottom, w, y + h - bottom],
+        [x, top, left - x, bottom - top],
+        [right, top, x + w - right, bottom - top],
+    ] {
+        if r[2] > 0. && r[3] > 0. {
+            out.push(r);
+        }
+    }
+}
+
 impl Frame {
+    // Only the fixed live layout participates, before any overlays. The
+    // spectrogram texture can have transparent rows and is never a cover.
+    fn trim_backdrops(&mut self) {
+        let mut covers = Vec::new();
+        let mut parts = Vec::new();
+        let mut spare = Vec::new();
+        for i in (0..self.ops.len()).rev() {
+            let Paint::Box(r, c @ (BG | PANEL | 0x030404)) = self.ops[i] else {
+                continue;
+            };
+            if r[2] * r[3] < 4096. {
+                continue;
+            }
+            parts.push(r);
+            for &cover in &covers {
+                for area in parts.drain(..) {
+                    subtract_panel(area, cover, &mut spare);
+                }
+                std::mem::swap(&mut parts, &mut spare);
+            }
+            covers.push(r);
+            if parts.as_slice() != [r] {
+                self.ops
+                    .splice(i..=i, parts.drain(..).map(|p| Paint::Box(p, c)));
+            }
+            parts.clear();
+        }
+    }
     fn rect(&mut self, r: Rect, c: u32) {
         if r[2] > 0. && r[3] > 0. {
             self.ops.push(Paint::Box(r, c))
@@ -620,6 +671,9 @@ impl Ui {
                 dpr,
             )
         }
+        if f.software_fills {
+            f.trim_backdrops();
+        }
         self.overlay(f, w, h);
     }
 }
@@ -1008,5 +1062,53 @@ impl Ui {
                 f.text(x + 25., cy - 7., 11., WHITE, &format!("{name}  {v} dBFS"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::{BG, Frame, PANEL, Paint};
+    #[test]
+    fn covered_background_preserves_gutters_and_plot_backing() {
+        let mut frame = Frame::default();
+        let test = [
+            [0., 0., 960., 640.],
+            [8., 37., 944., 37.],
+            [8., 78., 312., 135.],
+            [324., 78., 312., 135.],
+            [640., 78., 312., 135.],
+            [8., 218., 944., 194.],
+            [8., 417., 944., 194.],
+            [62., 461., 869., 127.],
+        ];
+        for (i, r) in test.into_iter().enumerate() {
+            frame.rect(
+                r,
+                match i {
+                    0 => BG,
+                    7 => 0x030404,
+                    _ => PANEL,
+                },
+            );
+        }
+        let render = |ops: &[Paint]| {
+            let mut pixels = vec![0; 960 * 640];
+            let mut shaded = 0;
+            for op in ops {
+                let Paint::Box([x, y, w, h], c) = *op else {
+                    unreachable!()
+                };
+                for j in y as usize..(y + h) as usize {
+                    pixels[j * 960 + x as usize..j * 960 + (x + w) as usize].fill(c);
+                }
+                shaded += (w * h) as usize;
+            }
+            (pixels, shaded)
+        };
+        let (before, full) = render(&frame.ops);
+        frame.trim_backdrops();
+        let (after, trimmed) = render(&frame.ops);
+        assert!(before == after);
+        assert!(trimmed < full * 55 / 100);
     }
 }
