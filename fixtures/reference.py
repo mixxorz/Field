@@ -2,7 +2,7 @@
 """Offline only: run with PYTHONPATH pointing at the 78ceb11 reference checkout."""
 
 from pathlib import Path
-import json, numpy as np, hashlib
+import json, numpy as np
 from PySide6.QtCore import QSettings
 from engine import Engine
 from field import key

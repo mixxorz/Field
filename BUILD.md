@@ -8,7 +8,7 @@ Use `cargo build --locked --release`, then run `target/release/field --demo`. Wi
 
 * With no arguments, select an input and channel, then Start or Record. `--demo` starts synthetic input. `--spectrogram` selects that tab.
 * `--smoke` uses disposable settings, starts Demo and checks history, raster, RTA and meters. Run in a scratch folder. Native Mac and Windows builds save Field-live.png and optionally Field-spectrogram.png. Add `--require-driver` for PortAudio enumeration, `--require-asio` for the Windows ASIO host and `--require-updater` for packaged build metadata. None opens a real microphone. The internal `--audio-worker` protocol uses child pipes for enumeration and single-channel capture.
-* `cargo test --locked` covers measurements, recovery, settings migration, reports, raster and update checks. Use `python3 -m unittest test_plan` for publishing gates, `python3 generate_osm.py --check` with C++17 for coefficient reproduction and `python3 fixtures/alsa.py target/release/field` on a disposable Linux host with ALSA file support for actual PortAudio capture. Python scripts are offline tools.
+* `cargo test --locked` covers measurements, recovery, settings migration, reports, raster and update checks. Use `python3 -m unittest test_plan` for publishing gates, `python3 generate_osm.py --check` with C++17 for coefficient reproduction and `python3 fixtures/alsa.py target/release/field` on a disposable Linux host with ALSA file support for actual PortAudio capture. Python is used for build and verification tools only. Normal Cargo builds use the checked-in coefficient table. See [PROVENANCE.md](PROVENANCE.md) for regeneration and source checks.
 * To rebuild the reference data, install the dependencies from a separate checkout of 78ceb1138e03ff9e1efd210bd57c6b6b5762cddf and run `PYTHONPATH=/path/to/that/checkout python fixtures/reference.py` from this checkout on Linux. It reads the former engine, QSettings and logger. Tests use stored data and need no interpreter. The old unit tests run against that old checkout only.
 
 ## Native packages
@@ -19,7 +19,7 @@ Follow .github/workflows/packages.yml on clean disposable runners. Use Python 3.
 * On Windows x64 use Visual Studio C++ and install build-only PE inspection with `python -m pip install --require-hashes -r packaging_src/pefile.txt`. The payload is dist/Field. The WiX definition is packaging_src/installer.wxs. Use packaging_src/windows.ps1 only in disposable GitHub-hosted CI. It builds out/Field-x64.msi, installs and removes products and checks shortcuts. No Authenticode key.
 * Distribute matching source archives alongside packages. See NIGHTLY.md and legal/README.md. To rebuild a modified copy, commit changes locally and repeat the build with the new revision. The scheduler and main-branch publication gates are separate from PR tests.
 
-## Port map against 78ceb11
+## Migration from the [former Qt application](https://github.com/mixxorz/Field/tree/78ceb1138e03ff9e1efd210bd57c6b6b5762cddf)
 
 | Earlier behavior | Current implementation |
 |---|---|
@@ -32,4 +32,4 @@ Follow .github/workflows/packages.yml on clean disposable runners. Use Python 3.
 | Feed selection, signature checks and restart | src/update.rs, src/install.ps1 and src/install.sh |
 | Icons, version metadata, sources and installers | build.rs, icons, packaging_src and .github/workflows |
 
-The GPUI controls use click-to-cycle choices in forms and paginated input lists. The report uses an in-window panel. The rendering path still calculates spectral colors on CPU and uploads a composed image when it changes. A graphics adapter is required for GPUI.
+GPUI selectors open anchored lists. The session report opens as a modal over the live view. The rendering path still calculates spectral colors on CPU and uploads a composed image when it changes. A graphics adapter is required for GPUI.

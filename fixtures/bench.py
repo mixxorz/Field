@@ -2,7 +2,7 @@
 """Offline instrumentation only. Run in a scratch folder with base/ and new/ source copies."""
 
 from pathlib import Path
-import os, subprocess, sys, time, tempfile, json, statistics, shutil
+import os, subprocess, sys, time, tempfile
 import numpy as np
 
 root = Path.cwd()

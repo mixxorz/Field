@@ -1,6 +1,6 @@
 # Field 0.8 · Rust and GPUI
 
-A single-input desktop sound analyzer for macOS and Windows. This working build is for evaluation. It is not a certified instrument. Do not rely on it for hearing protection, legal limits, or compliance decisions. Demo uses synthetic data and never reads a microphone.
+Field is an independent Rust/GPUI application for measuring a single audio input on macOS and Windows. Its DSP is derived in part from Open Sound Meter (OSM). Field runs without an OSM, Python or Qt runtime. This working build is for evaluation. It is not a certified instrument. Do not rely on it for hearing protection, legal limits, or compliance decisions. Demo uses synthetic data and never reads a microphone.
 
 ## Platform support
 
@@ -16,7 +16,7 @@ A single-input desktop sound analyzer for macOS and Windows. This working build 
 
 Field uses FFT 14 for the RTA at every rate, a 16,384-sample Hann window (341 ms and 2.93 Hz per bin at 48 kHz). Fresh profiles use 1/24 octave and Fast averaging. Saved banding and averaging carry over. Change octave banding or choose **Average → None** for the quickest visual response. Fast and Slow use first-order exponential averaging of band power with time constants of 125 ms and 1 s respectively (Smaart v8.1 User Guide, Chapter 1, PDF p. 33). None displays the latest FFT without inter-frame averaging. These controls do not change SPL response or spectrogram history.
 
-**1-up** through **6-up** select how many meters to show. Fast and Slow show live estimates every 20 ms while retaining their 125 ms and 1 s detector constants. Fast and Slow Max hold the highest live reading until reset. Click Max to clear just that meter, starting again with its next reading. Leq, dose, calibration, saved readings and report statistics use complete 100 ms blocks, so a brief live high can exceed the maximum in a report. The spectrogram uses its original 16,384-sample window and a 40 ms hop. Actual latency also depends on the interface and display. See [timing measurements](PERFORMANCE.md).
+**1-up** through **6-up** select how many meters to show. Fast and Slow show live estimates every 20 ms while retaining their 125 ms and 1 s detector constants. Fast and Slow Max hold the highest live reading until reset. Click Max to clear just that meter, starting again with its next reading. Leq, dose, calibration, saved readings and report statistics use complete 100 ms blocks, so a brief live high can exceed the maximum in a report. The spectrogram uses a 16,384-sample window and a 40 ms hop. Actual latency also depends on the interface and display. See [timing measurements](PERFORMANCE.md).
 
 ## Nightly builds
 
@@ -24,7 +24,7 @@ See [nightly downloads and setup](NIGHTLY.md) for the offline Windows x64 MSI an
 
 ## License
 
-Field is free software under the [GNU GPL version 3 or later](LICENSE), without warranty. It incorporates and adapts [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322f5e8849e1ba39e1d3993187a7cc75c) by Pavel Smokotnin and contributors. See [notices](NOTICE.md) and [source mapping](PROVENANCE.md).
+Field is free software under the [GNU GPL version 3 or later](LICENSE), without warranty. The weighting coefficients, meter calculations and spectrogram frequency centers draw on [Open Sound Meter](https://github.com/psmokotnin/osm/tree/1e08de2322f5e8849e1ba39e1d3993187a7cc75c) by Pavel Smokotnin and contributors. See [notices](NOTICE.md) and [source mapping](PROVENANCE.md).
 
 ## Start
 
@@ -52,7 +52,7 @@ Choose **••• → Recording alarm…** before recording to set the shared c
 
 **End** stops recording before asking for optional name, venue and operator. **Save** updates this file, while **Save as…** lets you choose a new filename or folder. **Keep original** or closing the dialog leaves the original timestamped recording intact. Existing sessions are never overwritten by Save as. Closing Field while recording asks for confirmation. The alarm and measurement metadata cannot be changed during finalization.
 
-Recording preserves the current rolling histories. Reset before recording for a fresh start. Add note inserts a timestamped marker. **••• → Reports** during capture follows the session every two seconds. Changing the range or exporting pauses follow. Reload full updates to the latest complete data. Reopen after End for the final session. Choose the start and end in seconds from the first entry, then Apply. Export a multipage PDF, chart PNG or underlying CSV. Record a demo session to explore the report without a microphone.
+Recording preserves the current rolling histories. Reset before recording for a fresh start. Add note inserts a timestamped marker. **••• → Reports** during capture follows the session every two seconds. Changing the range or exporting pauses follow. Reload full updates to the latest complete data. Reopen after End for the final session. Choose the start and end in seconds from the first entry, then Apply. The chart shows UTC clock times. Export a multipage PDF with selectable text, a chart PNG or the underlying CSV. Record a demo session to explore the report without a microphone.
 
 Each session is UTF-8 newline JSON. Line one contains the source, exact offset, channel, rate, units, metric names, application version and pre-roll. Later rows store epoch seconds, readings, warming flags, overload, alarm slots and notes. Line-buffered writes leave complete rows readable after an interruption. No raw or encoded audio is written. UTC times identify block ends. CSV includes the metadata, timestamps and flags. Graphs break at missing input. A stream gap restarts the filters, Leq, and dose. Overloaded blocks are flagged and excluded from summary statistics. The first clean block after overload restarts the meters and RTA and adds a GAP · Overload recovery marker for the break in valid measurements. The bottom-right stopwatch tracks elapsed session time, including clipping and detected gaps. A brief input gap keeps earlier history and shows a notice. Gray rows mark missing audio and FFT windows that cross it. No measurement is available there. Reset, restarting or changing inputs starts a fresh timeline. Recheck any session with overloads. Percentiles include valid warm-up readings. L10/L50/L90 are the 90th/50th/10th percentiles of displayed samples, not new Leq calculations over the selected interval. Relative alarm counts refer to 100 ms samples. Reports for long sessions load the selected file into memory.
 

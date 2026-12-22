@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Collect the exact locked crates and their upstream copyright notices."""
 
-import json, subprocess, zipfile, shutil
+import hashlib, json, subprocess, zipfile, shutil
 from pathlib import Path
 
 out = Path("out")
@@ -10,6 +10,27 @@ subprocess.run(
     ["git", "archive", "--format=zip", "--output=out/Field-source.zip", "HEAD"],
     check=True,
 )
+# Check the actual Git archive, which can differ from the working tree.
+with zipfile.ZipFile(out / "Field-source.zip") as field:
+    pinned = {
+        name: digest
+        for digest, name in (
+            row.split() for row in field.read("upstream.sha256").decode().splitlines()
+        )
+    }
+    inputs = {
+        name for name in field.namelist()
+        if name.startswith("upstream/") and not name.endswith("/")
+    } | {"LICENSE"}
+    if inputs != pinned.keys():
+        raise ValueError(f"Upstream manifest mismatch: {inputs ^ pinned.keys()}")
+    for name, digest in pinned.items():
+        if hashlib.sha256(field.read(name)).hexdigest() != digest:
+            raise ValueError(f"Archived upstream input changed: {name}")
+    for name in ("generate_osm.py", "src/sections.json", "NOTICE.md", "PROVENANCE.md"):
+        if field.read(name) != Path(name).read_bytes():
+            raise ValueError(f"Archive differs from checkout: {name}")
+
 packages = json.loads(
     subprocess.check_output(["cargo", "metadata", "--locked", "--format-version", "1"])
 )["packages"]
