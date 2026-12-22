@@ -159,19 +159,21 @@ jobs:
           echo "FIELD_HEIGHT=$(sips -g pixelHeight Field-live.png | awk -v s="$scale" '/pixelHeight/{print int($2/s)}')" >> "$GITHUB_ENV"
       - name: Verify packaged Field and capture controls
         run: |
-          out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--ui-smoke); fi
+          out/Field.app/Contents/MacOS/Field --smoke --spectrogram --require-driver --require-updater "${args[@]}"
           test -s Field-live.png
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then exit 0; fi
+          for view in rta meters device menu graph meter updates alarm report; do
+            test -s "Field-$view.png"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'pull_request'
         with:
           name: Smoke-${{ matrix.runner }}
           path: |
-            Field-live.png
+            Field-*.png
             Qt-live.png
-            Field-device.png
-            Field-menu.png
-            Field-graph.png
-            Field-spectrogram.png
           if-no-files-found: error
           retention-days: 7
       - name: Compare published and candidate default Demo packages on the hosted Mac

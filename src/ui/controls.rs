@@ -49,7 +49,7 @@ impl Ui {
             .clone();
         self.open_report(path)
     }
-    fn open_report(&mut self, path: PathBuf) -> Result<()> {
+    pub(super) fn open_report(&mut self, path: PathBuf) -> Result<()> {
         let report = Report::read(&path)?;
         self.follow = self.l.log.as_ref().is_some_and(|l| l.path == path);
         self.reload = Instant::now();
@@ -225,6 +225,9 @@ impl Ui {
         }
     }
     fn enabled(&self, i: usize) -> bool {
+        if self.panel == "menu" && self.l.locked() && MENU[i] == "alarm" {
+            return false;
+        }
         self.panel != "device"
             || i == self.l.devices.len()
             || self.l.devices.get(i).is_some_and(Device::supported)
@@ -263,6 +266,45 @@ impl Ui {
         } else {
             n.clamp(p["Floor"].as_i64().unwrap() + 1, 10)
         })
+    }
+    fn editable(&self, i: usize) -> bool {
+        match self.panel.as_str() {
+            "meter" => match i {
+                2 => self.fields[0] == "Leq",
+                4 | 5 => {
+                    !matches!(self.fields[0].as_str(), "NIOSH" | "OSHA PEL")
+                        && self.fields[3] == "On"
+                }
+                _ => false,
+            },
+            "cal" => matches!(self.choice, 2 | 3),
+            _ => true,
+        }
+    }
+    fn step(&mut self, i: usize, up: bool) -> Result<()> {
+        let old = self.fields[i].clone();
+        let value = old.parse::<f64>()?;
+        let (lo, hi) = match (self.panel.as_str(), i) {
+            ("alarm", _) => (0., 160.),
+            ("meter", 2) => (1., 120.),
+            ("meter", _) if self.l.e.offset.is_some() => (0., 220.),
+            ("meter", _) => (-200., 30.),
+            ("cal", _) => (30., 210.),
+            ("report", _) => (0., self.report.as_ref().unwrap().duration()),
+            _ => (-200., 300.),
+        };
+        self.fields[i] = (value + if up { 1. } else { -1. })
+            .clamp(lo, hi)
+            .to_string();
+        self.edit = Some(i);
+        self.replace = true;
+        if self.panel == "graph"
+            && let Err(e) = self.apply_plot()
+        {
+            self.fields[i] = old;
+            return Err(e);
+        }
+        Ok(())
     }
     fn apply_plot(&mut self) -> Result<()> {
         let Some(i) = self.edit else { return Ok(()) };
@@ -384,21 +426,32 @@ impl Ui {
                 return self.action("save", w, cx);
             }
         }
-        if k.key == "tab"
-            && !self.fields.is_empty()
-            && (self.panel != "cal" || matches!(self.choice, 2 | 3))
-        {
-            self.edit = Some(self.edit.map(|v| (v + 1) % self.fields.len()).unwrap_or(0));
-            if self.panel == "meter" && self.edit.unwrap() < 2 {
-                self.edit = Some(2)
+        if k.key == "tab" {
+            let fields: Vec<_> = (0..self.fields.len())
+                .filter(|&i| self.editable(i))
+                .collect();
+            if !fields.is_empty() {
+                let at = fields.iter().position(|i| Some(*i) == self.edit);
+                self.edit = Some(
+                    fields[if k.modifiers.shift {
+                        (at.unwrap_or(0) + fields.len() - 1) % fields.len()
+                    } else {
+                        at.map_or(0, |n| (n + 1) % fields.len())
+                    }],
+                );
+                self.replace = true;
             }
-            if self.panel == "meter" && self.edit == Some(3) {
-                self.edit = Some(4)
-            }
-            self.replace = true;
             return Ok(());
         }
         let Some(i) = self.edit else { return Ok(()) };
+        if !self.editable(i) {
+            return Ok(());
+        }
+        if matches!(k.key.as_str(), "up" | "down")
+            && !matches!(self.panel.as_str(), "finish" | "note")
+        {
+            return self.step(i, k.key == "up");
+        }
         let f = &mut self.fields[i];
         if k.key == "backspace" || k.key == "delete" {
             if self.replace {
@@ -466,7 +519,12 @@ impl Ui {
                 },
             )?,
             "meter" => {
-                let s = Slot(f[1].clone(), f[0].clone(), f[2].parse()?);
+                let minutes = if f[0] == "Leq" {
+                    f[2].parse()?
+                } else {
+                    self.l.e.slots[self.slot].2
+                };
+                let s = Slot(f[1].clone(), f[0].clone(), minutes);
                 ensure!((1..=120).contains(&s.2), "Use 1–120 whole minutes");
                 let key = self.color_key();
                 if !s.dose() {
@@ -610,6 +668,12 @@ impl Ui {
             self.submenu.clear();
             return Ok(());
         }
+        if let Some(i) = id.strip_prefix("inc") {
+            return self.step(i.parse()?, true);
+        }
+        if let Some(i) = id.strip_prefix("dec") {
+            return self.step(i.parse()?, false);
+        }
         if let Some(i) = id.strip_prefix("edit") {
             self.edit = Some(i.parse()?);
             self.replace = true;
@@ -748,7 +812,7 @@ impl Ui {
                     self.show("finish")
                 }
             }
-            "dismiss" => {
+            "dismiss" | "graph-done" => {
                 if self.panel == "finish" {
                     self.l.finished = None
                 }
@@ -769,7 +833,10 @@ impl Ui {
                 };
                 self.keep_visible();
             }
-            "colors" => toggle(&mut self.fields[3]),
+            "colors" => {
+                self.edit = None;
+                toggle(&mut self.fields[3])
+            }
             "hold" => {
                 let d = &mut self.l.prefs.data;
                 d["rtaPeakHold"] = if d["rtaPeakHold"].as_f64().unwrap_or(0.) > 0. {
@@ -872,19 +939,44 @@ impl Ui {
             .collect()
     }
     fn input(&self, f: &mut Frame, x: f32, y: f32, w: f32, i: usize) {
-        let active = self.edit == Some(i);
-        let text = &self.fields[i];
+        let enabled = self.editable(i);
+        let active = enabled && self.edit == Some(i);
+        let free = matches!(self.panel.as_str(), "finish" | "note");
+        let ink = if enabled { WHITE } else { 0x81858d };
         let r = [x, y, w, 26.];
-        f.rect(r, SUB);
+        f.rect(r, if active { 0xbd803f } else { 0x303238 });
+        f.rect([x + 1., y + 1., w - 2., 24.], SUB);
+        let placeholder = self.panel == "finish" && !active && self.fields[i].is_empty();
+        let text = if placeholder {
+            "Optional".to_string()
+        } else {
+            format!("{}{}", self.fields[i], if active { "│" } else { "" })
+        };
         f.field(
-            r,
-            WHITE,
-            &format!("{}{}", text, if active { "│" } else { "" }),
-            matches!(self.panel.as_str(), "finish" | "note"),
+            [x, y, if free { w } else { w - 17. }, 26.],
+            if placeholder { MUTED } else { ink },
+            &text,
+            free,
         );
-        f.hit(r, &format!("edit{i}"));
-        if active {
-            f.rect([x, y + 25., w, 1.], 0xbd803f)
+        if enabled {
+            f.hit(r, &format!("edit{i}"))
+        }
+        if !free {
+            for (dy, action, glyph) in [(1., "inc", "▴"), (13., "dec", "▾")] {
+                let button = [x + w - 19., y + dy, 18., 12.];
+                f.rect(
+                    button,
+                    if enabled && inside(button, self.ptr) {
+                        0x393127
+                    } else {
+                        0x25272c
+                    },
+                );
+                f.center(x + w - 10., y + dy - 1., 11., ink, glyph);
+                if enabled {
+                    f.hit(button, &format!("{action}{i}"))
+                }
+            }
         }
     }
     pub(super) fn overlay(&self, f: &mut Frame, w: f32, h: f32) {
@@ -897,7 +989,7 @@ impl Ui {
         }
         if !self.l.error.is_empty() {
             f.rect([8., h - 32., w - 16., 30.], 0x542b26);
-            f.text(18., h - 26., 13., WHITE, &short(&self.l.error, 118));
+            f.field([10., h - 30., w - 20., 26.], WHITE, &self.l.error, false);
             f.hit([8., h - 32., w - 16., 30.], "ignore")
         }
     }
@@ -972,13 +1064,18 @@ impl Ui {
             };
             f.hits.clear();
             f.rect([0., 0., w, h], BG);
-            f.text(13., 14., 12., WHITE, "Range (s)");
-            self.input(f, 80., 8., 93., 0);
-            self.input(f, 180., 8., 93., 1);
-            f.btn(280., 8., 63., "apply", "Apply");
-            f.btn(350., 8., 90., "reload", "Reload full");
+            if w >= 1100. {
+                f.strong(13., 12., 15., WHITE, "Session report")
+            }
+            let left = if w >= 1100. { 145. } else { 0. };
+            f.text(left + 13., 14., 12., WHITE, "Range (s)");
+            self.input(f, left + 80., 8., 105., 0);
+            f.text(left + 191., 13., 12., MUTED, "to");
+            self.input(f, left + 212., 8., 105., 1);
+            f.btn(left + 323., 8., 58., "apply", "Apply");
+            f.btn(left + 386., 8., 84., "reload", "Reload full");
             if self.follow {
-                f.text(450., 13., 12., ORANGE, "Following live")
+                f.text(left + 474., 13., 11., ORANGE, "Following live")
             }
             for (i, (key, label)) in [
                 ("csv", "CSV"),
@@ -1004,8 +1101,14 @@ impl Ui {
                     _ => {}
                 }
             }
+            f.rect([10., h - 75., w - 20., 68.], SUB);
             for (i, s) in r.notes.iter().skip(self.scroll).take(3).enumerate() {
-                f.text(18., h - 69. + i as f32 * 19., 12., MUTED, &short(s, 106))
+                f.field(
+                    [10., h - 76. + i as f32 * 19., w - 130., 26.],
+                    MUTED,
+                    s,
+                    false,
+                )
             }
             if r.notes.len() > 3 {
                 f.btn(w - 112., h - 64., 40., "back", "↑");
@@ -1013,55 +1116,103 @@ impl Ui {
             }
             return;
         }
-        let pw = if name == "graph" { 330. } else { 496. };
-        let x = if name == "graph" {
-            w - pw - 16.
-        } else {
-            (w - pw) / 2.
+        let data = &self.l.prefs.data;
+        let dose = name == "meter" && matches!(self.fields[0].as_str(), "NIOSH" | "OSHA PEL");
+        let leq = name == "meter" && self.fields[0] == "Leq";
+        let ph = match name {
+            "graph" => 275.,
+            "meter" if dose => 173.,
+            "meter" if leq => 310.,
+            "meter" => 276.,
+            "finish" => 278.,
+            "note" | "alarm" => 172.,
+            "close" | "restart" => 155.,
+            "cal" => 303.,
+            "updates" if TAG.is_none() => 140.,
+            _ => 456.,
         };
-        let y = (h - 456.) / 2.;
+        let pw = if name == "graph" { 470. } else { 496. };
+        let x = (w - pw) / 2.;
+        let y = if name == "graph" { 10. } else { (h - ph) / 2. };
         let a = x + 17.;
         let b = x + pw - 18.;
-        let d = y + 55.;
+        let d = y + 51.;
+        let bottom = y + ph - 42.;
         if name != "graph" {
             f.hits.clear();
             f.hit([0., 0., w, h], "ignore")
         }
-        f.rect([x - 1., y - 1., pw + 2., 458.], 0x42454c);
-        f.rect([x, y, pw, 456.], 0x131519);
-        f.hit([x, y, pw, 456.], "ignore");
+        f.rect([x - 1., y - 1., pw + 2., ph + 2.], 0x42454c);
+        f.rect([x, y, pw, ph], 0x131519);
+        f.hit([x, y, pw, ph], "ignore");
+        if name == "graph" {
+            let plot = &data["plot"];
+            let unit = if self.l.prefs.bounds(self.l.e.offset).2 {
+                "dB SPL"
+            } else {
+                "dBFS"
+            };
+            let col = |i: usize| a + i as f32 * 149.;
+            f.strong(a, y + 12., 16., WHITE, "Graph settings");
+            for (i, k) in ["Axis", "Style", "Scale"].iter().enumerate() {
+                f.text(col(i), y + 43., 12., WHITE, k);
+                f.btn(col(i), y + 62., 136., k, plot[k].as_str().unwrap())
+            }
+            for (i, k) in [
+                format!("Top {unit}"),
+                format!("Bottom {unit}"),
+                "History (s)".into(),
+                "Floor dBFS".into(),
+                "Ceiling dBFS".into(),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let row = y + 102. + (i / 3) as f32 * 58.;
+                f.text(col(i % 3), row, 12., WHITE, k);
+                self.input(f, col(i % 3), row + 18., 136., i);
+            }
+            let hold = data["rtaPeakHold"].as_f64().unwrap_or(0.) > 0.;
+            f.text(col(2), y + 160., 12., WHITE, "Hold time");
+            let duration = format!("{} s", data["rtaPeakDuration"]);
+            if hold {
+                f.btn(col(2), y + 178., 136., "seconds", &duration)
+            } else {
+                f.rect([col(2), y + 178., 136., 26.], SUB);
+                f.field([col(2), y + 178., 136., 26.], 0x81858d, &duration, false);
+            }
+            f.text(a, bottom + 5., 12., WHITE, "RTA peak hold");
+            f.btn(a + 101., bottom, 56., "hold", &on(hold));
+            f.btn(b - 85., bottom, 85., "graph-done", "Done");
+            return;
+        }
+        let meter_title = format!("Meter {}", self.slot + 1);
         let title = match name {
-            "graph" => "Graph settings",
             "cal" => "Set calibration",
             "alarm" => "Recording alarm",
-            "meter" => "Meter settings",
+            "meter" => &meter_title,
             "note" => "Session note",
             "finish" => "Recording stopped",
             "close" => "End recording and close?",
-            "updates" => "Check for Updates",
-            "restart" => "Install and restart? ",
+            "updates" => "Software Updates",
+            "restart" => "Install and restart?",
             _ => "Field",
         };
-        f.strong(a, y + 14., 16., WHITE, title);
-        f.btn(
-            b - 65.,
-            y + 10.,
-            65.,
-            "dismiss",
-            if name == "graph" { "Done" } else { "Close" },
-        );
+        f.strong(a, y + 14., 17., 0xf0eee9, title);
+        if matches!(name, "updates" | "restart") {
+            f.btn(b - 65., y + 10., 65., "dismiss", "Close")
+        }
         let label =
             |f: &mut Frame, i: usize, s: &str| f.strong(a, d + i as f32 * 34. + 5., 12., MUTED, s);
         let option = |f: &mut Frame, i: usize, s: &str, id: &str, t: &str| {
             label(f, i, s);
-            let w = if name == "graph" { 143. } else { 230. };
+            let w = 230.;
             f.btn(b - w, d + i as f32 * 34., w, id, t)
         };
         let input = |f: &mut Frame, i: usize, s: &str, j: usize| {
             label(f, i, s);
             self.input(f, b - 143., d + i as f32 * 34., 143., j)
         };
-        let data = &self.l.prefs.data;
         match name {
             "close" => {
                 label(f, 0, "Your flushed capture will be kept.");
@@ -1072,50 +1223,26 @@ impl Ui {
                 label(f, 0, "Restart clears live history.");
                 f.btn(a, d + 44., 250., "install", "Install & Restart")
             }
-            "graph" => {
-                for (i, k) in ["Axis", "Style", "Scale"].iter().enumerate() {
-                    option(f, i, k, k, data["plot"][k].as_str().unwrap())
-                }
-                let unit = if self.l.prefs.bounds(self.l.e.offset).2 {
-                    "dB SPL"
-                } else {
-                    "dBFS"
-                };
-                input(f, 3, &format!("Top  {unit}"), 0);
-                input(f, 4, &format!("Bottom  {unit}"), 1);
-                option(
-                    f,
-                    5,
-                    "Peak Hold",
-                    "hold",
-                    &on(data["rtaPeakHold"].as_f64().unwrap_or(0.) > 0.),
-                );
-                option(
-                    f,
-                    6,
-                    "Hold time",
-                    "seconds",
-                    &format!("{} s", data["rtaPeakDuration"]),
-                );
-                label(f, 7, "SPECTROGRAM");
-                input(f, 8, "History (s)", 2);
-                input(f, 9, "Floor  dBFS", 3);
-                input(f, 10, "Ceiling  dBFS", 4)
-            }
             "meter" => {
                 let v = &self.fields;
                 option(f, 0, "Response", "response", &v[0]);
-                option(f, 1, "Weighting", "weight", &v[1]);
-                input(f, 2, "Leq window (minutes)", 2);
-                label(f, 3, "Exposure   ·   A Slow only   ·   estimate");
-                let unit = if self.l.e.offset.is_some() {
-                    "dB SPL"
+                if dose {
+                    label(f, 1, "Exposure   ·   A Slow only   ·   estimate")
                 } else {
-                    "dBFS"
-                };
-                option(f, 4, "Level colors", "colors", &v[3]);
-                input(f, 5, &format!("Warning  {unit}"), 4);
-                input(f, 6, &format!("High  {unit}"), 5)
+                    option(f, 1, "Weighting", "weight", &v[1]);
+                    if leq {
+                        input(f, 2, "Leq window (minutes)", 2)
+                    }
+                    let n = if leq { 3 } else { 2 };
+                    let unit = if self.l.e.offset.is_some() {
+                        "dB SPL"
+                    } else {
+                        "dBFS"
+                    };
+                    option(f, n, "Level colors", "colors", &v[3]);
+                    input(f, n + 1, &format!("Warning  {unit}"), 4);
+                    input(f, n + 2, &format!("High  {unit}"), 5);
+                }
             }
             "cal" => {
                 option(f, 0, "Method", "method", CAL[self.choice]);
@@ -1126,9 +1253,9 @@ impl Ui {
                 }
                 let [z, a] = self.l.e.levels();
                 if !self.l.running || self.l.e.ticks == 0 {
-                    label(f, 3, "Start input first for live readings");
+                    label(f, 2, "Start input first for live readings");
                 } else {
-                    label(f, 3, &format!("Z Slow {z:.1}    A Slow {a:.1} dBFS"));
+                    label(f, 2, &format!("Z Slow {z:.1}    A Slow {a:.1} dBFS"));
                     let v = self.fields[0].parse::<f64>().ok();
                     let preview = match self.choice {
                         4 => "Return to uncalibrated dBFS".into(),
@@ -1149,12 +1276,12 @@ impl Ui {
                             format!("{unit} range {spread:.2} dB{offset}")
                         }
                     };
-                    label(f, 4, &preview);
+                    label(f, 3, &preview);
                 }
                 label(
                     f,
-                    6,
-                    "Keep gain unchanged. Clear overload before measuring.",
+                    5,
+                    "Stabilize for 5 s. Keep gain unchanged. Clear overload first.",
                 )
             }
             "alarm" => {
@@ -1162,18 +1289,30 @@ impl Ui {
                 label(f, 1, "Calibrated recordings only. Set 0 to disable.")
             }
             "note" | "finish" => {
-                for (i, s) in ["Name", "Venue", "Operator"]
+                for (i, key) in ["Name", "Venue", "Operator"]
                     .iter()
                     .take(self.fields.len())
                     .enumerate()
                 {
-                    label(f, 2 * i, if name == "note" { "Note" } else { s });
-                    self.input(f, a, d + (2 * i + 1) as f32 * 34., pw - 35., i)
+                    label(f, i, if name == "note" { "Note" } else { key });
+                    self.input(f, a + 85., d + i as f32 * 34., pw - 120., i);
                 }
-                if let Some(p) = &self.l.finished {
-                    label(f, 7, &short(&p.display().to_string(), 64));
-                    f.btn(a, d + 345., 148., "dismiss", "Keep original");
-                    f.btn(a + 154., d + 345., 144., "field", "Save as…")
+                if let Some(path) = &self.l.finished {
+                    f.field(
+                        [a - 8., d + 104., pw - 20., 26.],
+                        MUTED,
+                        &path.display().to_string(),
+                        true,
+                    );
+                    f.text(
+                        a,
+                        d + 139.,
+                        12.,
+                        MUTED,
+                        "Keep original or close to leave this file unchanged.",
+                    );
+                    f.btn(a, bottom, 135., "dismiss", "Keep original");
+                    f.btn(a + 145., bottom, 108., "field", "Save as…")
                 }
             }
             "updates" => {
@@ -1187,7 +1326,19 @@ impl Ui {
                         crate::VERSION
                     ),
                 );
-                label(f, 1, &short(&u.status, 64));
+                f.field([a - 8., d + 34., pw - 18., 26.], WHITE, &u.status, false);
+                if let Some(progress) = u
+                    .status
+                    .strip_prefix("Downloading")
+                    .and_then(|v| v.trim().strip_suffix('%'))
+                    .and_then(|v| v.parse::<f32>().ok())
+                {
+                    f.rect([a, d + 60., b - a, 3.], SUB);
+                    f.rect(
+                        [a, d + 60., (b - a) * progress.clamp(0., 100.) / 100., 3.],
+                        ORANGE,
+                    );
+                }
                 if TAG.is_some() {
                     option(
                         f,
@@ -1204,14 +1355,19 @@ impl Ui {
                         &on(data["autoUpdates"] == true),
                     );
                     for (i, s) in self.notes().iter().skip(self.scroll).take(10).enumerate() {
-                        f.text(a, d + 144. + i as f32 * 18., 11., WHITE, s)
+                        f.field(
+                            [a - 8., d + 144. + i as f32 * 18., pw - 18., 26.],
+                            WHITE,
+                            s,
+                            false,
+                        )
                     }
                     if !u.busy() {
-                        f.btn(a, d + 345., 126., "check", "Check again");
+                        f.btn(a, bottom, 126., "check", "Check again");
                         if u.stage.is_some() {
-                            f.btn(a + 133., d + 345., 180., "restart", "Install & Restart")
+                            f.btn(a + 133., bottom, 180., "restart", "Install & Restart")
                         } else if u.offer.is_some() && KEY.is_some() {
-                            f.btn(a + 133., d + 345., 180., "download", "Download")
+                            f.btn(a + 133., bottom, 180., "download", "Download")
                         }
                     }
                 }
@@ -1219,7 +1375,20 @@ impl Ui {
             _ => {}
         }
         if matches!(name, "meter" | "cal" | "alarm" | "note" | "finish") {
-            f.btn(b - 133., d + 345., 133., "save", "Save")
+            if name != "finish" {
+                f.btn(b - 182., bottom, 86., "dismiss", "Cancel")
+            }
+            f.btn(
+                b - 88.,
+                bottom,
+                88.,
+                "save",
+                if matches!(name, "note" | "finish") {
+                    "Save"
+                } else {
+                    "OK"
+                },
+            )
         }
     }
 }

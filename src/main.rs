@@ -33,7 +33,7 @@ fn main() {
         gpui_kit::init(cx);
         cx.text_system()
             .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-                "../fonts/KodeMono.ttf"
+                "../fonts/KodeMono-SemiBold.ttf"
             ))])
             .unwrap();
         let dim = |key: &str, n: f32| {
@@ -52,7 +52,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(540.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Field".into()),
+                    title: Some("Field   /   Sound level & spectrum".into()),
                     ..Default::default()
                 }),
                 ..Default::default()

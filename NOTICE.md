@@ -33,3 +33,11 @@ The full license is in fonts/OFL.txt. Field bundles the unmodified variable
 font from [Google Fonts](https://github.com/google/fonts/tree/909667d11fe41a8384294d064950c48c53904d27/ofl/kodemono),
 renamed from KodeMono[ROND,wdth,wght].ttf to KodeMono.ttf.
 SHA-256 bd7b11b37524e03e270c7a1726f08cc52cb17e8ebc3f664f9d323dfd9277b311.
+
+The live meter uses a static SemiBold instance so platforms without variable
+font weight selection render the same digits. Reproduce it with fontTools 4.61.1
+under the same OFL terms for the resulting font.
+
+```
+fonttools varLib.instancer fonts/KodeMono.ttf wght=600 wdth=100 ROND=0 --update-name-table --no-recalc-timestamp -o fonts/KodeMono-SemiBold.ttf
+```

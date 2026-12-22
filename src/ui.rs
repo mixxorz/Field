@@ -71,6 +71,7 @@ struct Frame {
     ops: Vec<Paint>,
     hits: Vec<(Rect, String)>,
     pointer: Pt,
+    locked: bool,
 }
 impl Draw for Frame {
     fn text(&mut self, x: f32, y: f32, size: f32, c: u32, s: &str) {
@@ -195,36 +196,54 @@ impl Frame {
     }
     fn btn(&mut self, x: f32, y: f32, w: f32, id: &str, s: &str) {
         let r = [x, y, w, 26.];
-        let active = id == "start" || id == "save";
-        let hover = inside(r, self.pointer);
+        let active = matches!(id, "start" | "save" | "pdf" | "graph-done");
+        let disabled = self.locked
+            && matches!(
+                id,
+                "device" | "channel" | "layout" | "reset" | "cal" | "refresh"
+            );
+        let quiet = matches!(
+            id,
+            "menu" | "graph" | "refresh" | "reset" | "record" | "cal" | "reload" | "latest"
+        ) || (id == "pause" && s == "Pause");
+        let hover = !disabled && inside(r, self.pointer);
         let checked = matches!(id, "hold" | "auto" | "colors") && s == "On";
-        self.rect(
-            r,
-            if active {
-                if hover { 0xffad50 } else { 0xff921c }
-            } else if checked {
-                0x302317
-            } else if hover {
-                0x292b30
-            } else {
-                SUB
-            },
-        );
+        let checked = checked || id == "end" || (id == "pause" && s == "Resume");
+        if active {
+            self.rect(r, if hover { 0xffad50 } else { 0xff921c });
+        } else if hover || !quiet {
+            if !quiet {
+                self.rect(r, if checked { 0x694623 } else { 0x303238 })
+            }
+            self.rect(
+                [x + 1., y + 1., w - 2., 24.],
+                if checked {
+                    0x302317
+                } else if hover {
+                    0x292b30
+                } else {
+                    SUB
+                },
+            );
+        }
+        let ink = if disabled {
+            0x81858d
+        } else if id == "end" {
+            RED
+        } else if checked {
+            0xff9f2a
+        } else if quiet {
+            0xc1c4ca
+        } else {
+            WHITE
+        };
         if matches!(id, "device" | "channel" | "layout" | "band" | "avg" | "ppo")
             || controls::selector(id)
         {
-            self.field([x, y, w - 13., 26.], WHITE, s, false);
+            self.field([x, y, w - 13., 26.], ink, s, false);
             self.center(x + w - 11., y + 5., 12., MUTED, "▾");
         } else {
-            let c = if active {
-                PANEL
-            } else if checked {
-                0xff9f2a
-            } else if id == "end" {
-                RED
-            } else {
-                WHITE
-            };
+            let c = if active { PANEL } else { ink };
             let face = if active { Face::Strong } else { Face::Normal };
             self.ops.push(Paint::Text(
                 (x + w / 2., y + 5.),
@@ -235,7 +254,9 @@ impl Frame {
                 0.5,
             ));
         }
-        self.hit(r, id)
+        if !disabled {
+            self.hit(r, id)
+        }
     }
     fn paint(self, w: &mut Window, cx: &mut App) {
         for op in self.ops {
@@ -439,35 +460,46 @@ impl Ui {
             }
             #[cfg(any(windows, target_os = "macos"))]
             {
-                let path = if self.mode == 2 {
-                    "Field-spectrogram.png"
-                } else {
-                    match self.panel.as_str() {
-                        "device" => "Field-device.png",
-                        "menu" => "Field-menu.png",
-                        "graph" => "Field-graph.png",
-                        _ => "Field-live.png",
-                    }
+                let view = match (self.mode, self.panel.as_str()) {
+                    (2, _) => "spectrogram",
+                    (1, _) => "rta",
+                    (3, _) => "meters",
+                    (_, "") => "live",
+                    (_, name) => name,
                 };
                 let window = cx.windows()[0];
                 window
                     .update(cx, |_, w, _| {
-                        w.render_to_image().unwrap().save(path).unwrap()
+                        w.render_to_image()
+                            .unwrap()
+                            .save(format!("Field-{view}.png"))
+                            .unwrap()
                     })
                     .unwrap();
-                if self.mode == 2 {
-                    self.mode = 0;
-                    cx.notify();
-                    return 500;
-                }
-                #[cfg(target_os = "macos")]
-                if let Some(next) = match self.panel.as_str() {
-                    "" => Some("device"),
-                    "device" => Some("menu"),
-                    "menu" => Some("graph"),
+                // Only exercise panels on a disposable demo profile. No physical
+                // input, update check, session creation or installation.
+                let tour = self.args.iter().any(|s| s == "--ui-smoke");
+                let next = match view {
+                    "spectrogram" => Some((0, "")),
+                    "live" if tour => Some((0, "device")),
+                    "device" => Some((0, "menu")),
+                    "menu" => Some((0, "graph")),
+                    "graph" => Some((0, "meter")),
+                    "meter" => Some((0, "alarm")),
+                    "alarm" => Some((0, "updates")),
+                    "updates" => Some((0, "report")),
+                    "report" => Some((1, "")),
+                    "rta" => Some((3, "")),
                     _ => None,
-                } {
-                    self.show(next);
+                };
+                if let Some((mode, panel)) = next {
+                    self.mode = mode;
+                    if panel == "report" {
+                        self.open_report("fixtures/session.field".into()).unwrap();
+                    } else {
+                        self.report = None;
+                        self.show(panel);
+                    }
                     cx.notify();
                     return 400;
                 }
@@ -497,11 +529,12 @@ impl Ui {
     fn screen(&mut self, f: &mut Frame, w: f32, h: f32, dpr: f32, device_width: f32, cw: f32) {
         let l = &self.l;
         let e = &l.e;
+        f.locked = l.locked();
         f.rect([0., 0., w, h], BG);
         for (i, n) in [9., 18., 24., 16., 8.].iter().enumerate() {
             f.rect([11. + i as f32 * 5., 18. - n / 2., 2., *n], ORANGE)
         }
-        f.strong(41., 7., 18., WHITE, "FIELD");
+        f.strong(41., 7., 18., 0xf1efec, "FIELD");
         for (i, (s, x, b)) in [
             ("Split", 96., 52.),
             ("RTA", 148., 50.),
@@ -525,7 +558,14 @@ impl Ui {
                 f.rect([*x, 31., *b, 2.], ORANGE)
             }
         }
-        f.strong(w - 375., 10., 12., MUTED, l.status());
+        f.ops.push(Paint::Text(
+            (w - 232., 10.),
+            12.,
+            MUTED,
+            l.status().into(),
+            Face::Strong,
+            1.,
+        ));
         if l.log.is_some() {
             f.btn(w - 225., 5., 78., "note", "Add note");
             f.btn(w - 141., 5., 86., "end", "■   End")
@@ -579,13 +619,15 @@ impl Ui {
         let count = e.slots.len();
         let cols = if count == 4 { 2 } else { count.min(3) };
         let rows = count.div_ceil(cols) as f32;
-        let compact = h < 670. && rows > 1. && self.mode != 3;
+        let compact = rows > 1. && self.mode != 3;
         let mh = if self.mode == 3 {
             (h - 104.) / rows
         } else if compact {
-            58.
+            66.
+        } else if h < 640. {
+            118.
         } else {
-            ((h - 395.) / rows).clamp(82., 140.)
+            148.
         };
         let mw = (w - 12.) / cols as f32;
         for (i, (s, m)) in e.slots.iter().zip(&e.meters).enumerate() {
@@ -593,9 +635,17 @@ impl Ui {
             let y = 78. + mh * (i / cols) as f32;
             let r = [x, y, mw - 4., mh - 5.];
             f.rect(r, PANEL);
-            f.hit(r, &format!("meter{i}"));
+            if !l.locked() {
+                f.hit(r, &format!("meter{i}"));
+            }
             let label = s.label();
-            f.strong(x + 10., y + 6., 14., WHITE, &format!("{label}  ▾"));
+            f.strong(
+                x + 10.,
+                y + 6.,
+                if compact { 13. } else { 15. },
+                if l.locked() { 0x81858d } else { WHITE },
+                &format!("{label}  ▾"),
+            );
             f.hit(
                 [
                     if compact { x + 8. } else { x + mw - 96. },
@@ -663,16 +713,27 @@ impl Ui {
                 })
                 .unwrap_or("—".into());
             let fs = if compact {
-                25.
+                30.
+            } else if self.mode == 3 {
+                134_f32.min((mw - 36.) / if s.dose() { 5.8 } else { 4.1 })
+            } else if h < 640. {
+                36.
             } else {
-                ((mh - 52.) * 0.82)
-                    .clamp(23., 134.)
-                    .min(mw / if s.dose() { 6. } else { 4.7 })
+                62.
             };
-            let anchor = if compact {
-                x + mw - 16.
+            let center = x + mw / 2. + if compact { 64. } else { 0. };
+            // Kode Mono has a 0.6 em advance. Keep four whole cells,
+            // including the sign, to the left of the decimal point.
+            let digits = value.contains('.');
+            let anchor = if digits {
+                center + fs * if s.dose() { 2.4 } else { 1.8 }
             } else {
-                x + mw / 2. + fs * if s.dose() { 2.1 } else { 1.5 }
+                center
+            };
+            let room = if self.mode == 3 {
+                (mh - 64. - fs * 1.25).max(0.)
+            } else {
+                0.
             };
             f.ops.push(Paint::Text(
                 (
@@ -680,22 +741,23 @@ impl Ui {
                     if compact {
                         y + 1.
                     } else {
-                        y + mh / 2. - fs * 0.67
+                        y + mh / 2. - fs * 0.67 - 3. - room * 0.45
                     },
                 ),
                 fs,
                 c,
                 value,
                 Face::Meter,
-                1.,
+                if digits { 1. } else { 0.5 },
             ));
-            f.center(
-                if compact { x + mw - 94. } else { x + mw / 2. },
-                y + mh - 27.,
-                if compact { 10. } else { 11. },
-                MUTED,
-                &detail,
-            );
+            f.ops.push(Paint::Text(
+                (center, y + mh - 29. - room * 0.45),
+                if compact { 10. } else { 12. },
+                0xaaafb7,
+                detail,
+                Face::Strong,
+                0.5,
+            ));
             let frac = m
                 .display
                 .map(|v| {
@@ -719,7 +781,7 @@ impl Ui {
         } else {
             "Field"
         };
-        f.text(9., h - 20., 11., MUTED, status);
+        f.strong(9., h - 20., 11., 0xb8b3ab, status);
         f.strong(
             w - 77.,
             h - 20.,
@@ -738,12 +800,16 @@ impl Ui {
         }
         if let Some(log) = &l.log {
             f.text(
-                w * 0.46,
+                if log.alarm.is_empty() {
+                    w - 304.
+                } else {
+                    w * 0.44
+                },
                 h - 20.,
                 11.,
                 RED,
                 &if log.alarm.is_empty() {
-                    "Recording".into()
+                    "●   RECORDING".into()
                 } else {
                     format!("Alarm {:?}", log.alarm)
                 },
@@ -957,7 +1023,7 @@ impl Ui {
         let opts = &p.data["plot"];
         let axis = opts["Axis"].as_str().unwrap();
         f.rect([8., t, w - 16., height - 5.], PANEL);
-        f.strong(18., t + 13., 13., WHITE, "RTA");
+        f.strong(18., t + 11., 14., 0xf1efec, "RTA");
         let n = PPO[p.idx("band").min(5)];
         f.btn(
             61.,
@@ -966,7 +1032,7 @@ impl Ui {
             "band",
             &format!("{} oct", if n == 1 { "1".into() } else { format!("1/{n}") }),
         );
-        f.text(159., t + 14., 11., MUTED, "Average");
+        f.strong(159., t + 14., 11., 0xb8b3ab, "Average");
         f.btn(
             215.,
             t + 8.,
@@ -1059,7 +1125,7 @@ impl Ui {
         let paused = s.frozen.is_some();
         let back = s.back;
         f.rect([8., t, w - 16., height - 5.], PANEL);
-        f.strong(18., t + 13., 13., WHITE, "Spectrogram");
+        f.strong(18., t + 11., 14., 0xf1efec, "Spectrogram");
         f.btn(115., t + 8., 110., "ppo", &format!("{} pts/oct", hist.ppo));
         f.btn(
             232.,
@@ -1072,7 +1138,7 @@ impl Ui {
             f.btn(317., t + 8., 120., "graph", "Graph settings")
         }
         let track = [w - 340., t + 8., 217., 26.];
-        f.text(w - 391., t + 14., 11., MUTED, "History");
+        f.strong(w - 391., t + 14., 11., 0xb8b3ab, "History");
         f.rect([track[0], t + 20., 217., 2.], 0x48494e);
         let max = hist.rows.len().saturating_sub(1).max(1);
         f.rect(
@@ -1131,7 +1197,14 @@ impl Ui {
                 j - 6.,
                 10.,
                 if i == 0 { ORANGE } else { MUTED },
-                &format!("{} s", (-dt * 100.).round() / 100. + 0.),
+                &if i == 0 && !paused && back == 0 && self.l.running {
+                    "Now".into()
+                } else {
+                    format!(
+                        "{} s",
+                        (-(dt + back as f32 * 0.04) * 100.).round() / 100. + 0.
+                    )
+                },
             )
         }
         let mut read = String::new();
