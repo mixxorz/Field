@@ -171,7 +171,7 @@ def run(name, exe, span, live, tmp, mode=0, omit=""):
                 t = next(t for t in p.threads() if t.id == tid)
                 return t.user_time + t.system_time
             initial = ui_cpu()
-        if WIN and not live:
+        if WIN and (not live or mode == 1):
             print("GPUI adapter", (tmp / "adapter").read_text(), flush=True)
         start = time.time()
         for _ in range(32 if live else 16):
@@ -228,7 +228,7 @@ def run(name, exe, span, live, tmp, mode=0, omit=""):
             "mean_us_raster/draw/total/image",
             *[round(statistics.mean(r[i] for r in data)) for i in (3, 4, 5, 6)],
             "median_us_changed_raster",
-            round(statistics.median(r[3] for r in data if r[3] > 5)),
+            round(statistics.median([r[3] for r in data if r[3] > 5] or [0])),
             flush=True
         )
     else:
