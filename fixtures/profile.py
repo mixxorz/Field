@@ -245,6 +245,11 @@ if __name__ == "__main__":
             "after": build(dest / "after", ROOT),
         }
         if WIN:
+            with tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, MODE="0", OMIT="parity", FIELD_WIDTH="960",
+                           FIELD_HEIGHT="640", SPAN="4")
+                subprocess.run([apps["after"], "--demo"], cwd=tmp, env=env, check=True, timeout=40)
+                print("Same frozen scene:", (Path(tmp) / "parity").read_text(), flush=True)
             for mode, omit in [(1,""), (2,""), (3,""), (0,"notify"), (0,"scene"), (0,"image"), (0,"paths"), (0,"boxes"), (0,"text"), (0,"")]:
                 with tempfile.TemporaryDirectory() as tmp:
                     run("view-"+str(mode)+"-omit-"+omit, apps["after"], 4, True, Path(tmp), mode, omit)

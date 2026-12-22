@@ -39,6 +39,7 @@ enum Paint {
 }
 #[derive(Default)]
 struct Frame {
+    software_fills: bool,
     ops: Vec<Paint>,
     hits: Vec<(Rect, String)>,
     pointer: Pt,
@@ -52,6 +53,36 @@ impl Draw for Frame {
         self.ops.push(Paint::Line(a, b, c))
     }
 }
+// The D3D software renderer spends most of a live frame shading large solid
+// quads. Reuse three opaque swatches through GPUI's simpler sprite pipeline.
+// Crop to the middle 2x2 texels so linear filtering never reads adjacent tiles.
+fn paint_swatch(w: &mut Window, [x, y, width, height]: Rect, color: u32) -> bool {
+    use std::sync::OnceLock;
+    static BACKGROUND: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static SECTION: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    static PLOT: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    let slot = match color {
+        BG => &BACKGROUND,
+        PANEL => &SECTION,
+        0x030404 => &PLOT,
+        _ => return false,
+    };
+    let swatch = slot.get_or_init(|| {
+        let [b, g, r, _] = color.to_le_bytes();
+        let pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([b, g, r, 255]));
+        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+    });
+    w.paint_image(
+        bounds([x, y, width, height]),
+        bounds([x - width / 2., y - height / 2., width * 2., height * 2.]),
+        Corners::default(),
+        swatch.clone(),
+        0,
+        false,
+    )
+    .is_ok()
+}
+
 impl Frame {
     fn rect(&mut self, r: Rect, c: u32) {
         if r[2] > 0. && r[3] > 0. {
@@ -97,7 +128,11 @@ impl Frame {
     fn paint(self, w: &mut Window, cx: &mut App) {
         for op in self.ops {
             match op {
-                Paint::Box(r, c) => w.paint_quad(fill(bounds(r), rgb(c))),
+                Paint::Box(r, c) => {
+                    if !(self.software_fills && r[2] * r[3] >= 4096. && paint_swatch(w, r, c)) {
+                        w.paint_quad(fill(bounds(r), rgb(c)));
+                    }
+                }
                 Paint::Image(r, image) => {
                     let _ =
                         w.paint_image(bounds(r), bounds(r), Corners::default(), image, 0, false);
@@ -134,6 +169,7 @@ impl Frame {
     }
 }
 pub struct Ui {
+    software_fills: bool,
     updates: crate::update::Updates,
     replace: bool,
     arrow: String,
@@ -179,6 +215,10 @@ impl Ui {
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         Self {
+            software_fills: cfg!(windows)
+                && w.gpu_specs().is_some_and(|gpu| {
+                    gpu.is_software_emulated || gpu.device_name == "Microsoft Basic Render Driver"
+                }),
             updates: crate::update::Updates::new(&l.prefs.data),
             replace: false,
             arrow: String::new(),
@@ -253,7 +293,20 @@ impl Ui {
                 && (!self.args.iter().any(|s| s == "--require-driver") || self.l.ready[0])
                 && (!self.args.iter().any(|s| s == "--require-asio") || self.l.ready[1]);
             if !ok {
-                eprintln!("Smoke failure {:?}", self.l.notices);
+                // A busy hosted desktop can still be discovering drivers or
+                // submitting its first frame. Require all the same evidence.
+                if self.mark.elapsed().as_secs() < 20 {
+                    return 50;
+                }
+                eprintln!(
+                    "Smoke failure ticks={} rta={} rows={} image={} drivers={:?} notices={:?}",
+                    self.l.e.ticks,
+                    !self.l.e.rta.avg.is_empty(),
+                    self.l.e.history.seq,
+                    self.l.raster.image.is_some(),
+                    self.l.ready,
+                    self.l.notices
+                );
                 std::process::exit(1)
             }
             if self.args.iter().any(|s| s == "--require-updater") && crate::update::TAG.is_none() {
@@ -593,6 +646,7 @@ impl Render for Ui {
         let size = w.viewport_size();
         let mut f = Frame {
             pointer: self.ptr,
+            software_fills: self.software_fills,
             ..Default::default()
         };
         self.screen(

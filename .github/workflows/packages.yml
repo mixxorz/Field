@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         if: github.event_name == 'pull_request' && github.head_ref == 'rust/gpui'
         with:
-          ref: 6010dcb6c5685c9b5c0a90c225b51b9f07d79831
+          ref: c577f575ccd5b8a50be5e6bf59c721bf8b0c7beb
           path: profile-ref
           persist-credentials: false
       - name: Compare release builds on the same native host

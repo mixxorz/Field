@@ -66,6 +66,26 @@ def trace_backend(folder):
                 "text"=>matches!(&op, Paint::Text(..)),
                 _=>false,
             } {continue;}""")
+    if "software_fills" in text:
+        edit("software_fills: cfg!(windows)", 'software_fills: std::env::var("OMIT").unwrap()=="parity" || cfg!(windows)')
+        edit("        let begin = Instant::now();", """
+        if std::env::var("OMIT").unwrap()=="parity" && self.mark.elapsed().as_secs()>=4 {
+            let window = cx.windows()[0];
+            let pixels=window.update(cx, |_,w,_|w.render_to_image().unwrap().into_raw()).unwrap();
+            if let Ok(original)=std::fs::read("first") {
+                assert_eq!(pixels.len(),original.len());
+                let changed=pixels.iter().zip(&original).filter(|(a,b)|a!=b).count();
+                let delta=pixels.iter().zip(&original).map(|(a,b)|a.abs_diff(*b)).max().unwrap();
+                std::fs::write("parity",format!("{} channels changed of {}, max delta {}",changed,pixels.len(),delta)).unwrap();
+                std::process::exit(0);
+            }
+            assert!(self.software_fills);
+            std::fs::write("first",pixels).unwrap();
+            self.software_fills=false;
+            cx.notify();
+            return 800;
+        }
+        let begin = Instant::now();""")
     file.write_text(text, encoding="utf8")
 
 
