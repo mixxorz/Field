@@ -109,6 +109,9 @@ def build(folder, source):
     for path in ("Cargo.toml", "Cargo.lock", "build.rs"):
         shutil.copy(source / path, folder)
     instrument(folder)
+    if WIN:
+        import win_trace
+        win_trace.trace_backend(folder)
     env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
     if WIN:
         env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"] = (
@@ -143,10 +146,10 @@ def sample(process):
     return cpu, rss / 1048576, len(children)
 
 
-def run(name, exe, span, live, tmp):
+def run(name, exe, span, live, tmp, mode=0, omit=""):
     env = dict(
         os.environ,
-        SPAN=str(span),
+        SPAN=str(span), MODE=str(mode), OMIT=omit,
         XDG_CONFIG_HOME=str(tmp),
         FIELD_WIDTH="960",
         FIELD_HEIGHT="640",
@@ -162,17 +165,30 @@ def run(name, exe, span, live, tmp):
             time.sleep(0.05)
         time.sleep(5 if live else 3)
         cpu, mem, count = sample(p)
+        if WIN:
+            tid = int((tmp / "ui_tid").read_text())
+            def ui_cpu():
+                t = next(t for t in p.threads() if t.id == tid)
+                return t.user_time + t.system_time
+            initial = ui_cpu()
+        if WIN and not live:
+            print("GPUI adapter", (tmp / "adapter").read_text(), flush=True)
         start = time.time()
         for _ in range(32 if live else 16):
             time.sleep(0.25)
             end_cpu, rss, kids = sample(p)
             mem, count = max(mem, rss), max(count, kids)
         end = time.time()
+        if WIN:
+            print("UI thread CPU%", round((ui_cpu() - initial) * 100 / (end-start), 2))
         assert process.poll() is None
     finally:
         if process.poll() is None:
             process.terminate()
         process.wait(timeout=10)
+    if WIN:
+        import win_trace
+        win_trace.summary(tmp, start, end, name, mode, omit)
     rows = [
         list(map(float, r.split()))
         for r in log.read_text(encoding="ascii").splitlines()
@@ -197,7 +213,7 @@ def run(name, exe, span, live, tmp):
         round(len(data) / dt, 1),
         end=" ",
     )
-    if live:
+    if live and omit != "notify":
         assert len(data) > 3
         fresh = [data[0]] + [b for a, b in zip(data, data[1:]) if b[1] != a[1]]
         intervals = [1000 * (b[0] - a[0]) for a, b in zip(fresh, fresh[1:])]
@@ -228,6 +244,10 @@ if __name__ == "__main__":
             "before": build(dest / "before", ROOT / "profile-ref"),
             "after": build(dest / "after", ROOT),
         }
+        if WIN:
+            for mode, omit in [(1,""), (2,""), (3,""), (0,"notify"), (0,"scene"), (0,"image"), (0,"paths"), (0,"boxes"), (0,"text"), (0,"")]:
+                with tempfile.TemporaryDirectory() as tmp:
+                    run("view-"+str(mode)+"-omit-"+omit, apps["after"], 4, True, Path(tmp), mode, omit)
         for live, span in [(False, 4), (True, 4), (True, 300)]:
             for name in ("before", "after", "after", "before"):
                 with tempfile.TemporaryDirectory() as tmp:
