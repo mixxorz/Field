@@ -1,211 +1,106 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! IEC 61672-1 Annex E targets. See PROVENANCE.md for the digital approximation.
-use super::{C, TAU};
-const LOW: f64 = 20.598997;
-const HIGH: f64 = 12194.217;
-const MID: [f64; 2] = [107.65265, 737.86223];
-const ORDER: usize = 16;
+// Adapted December 2026 from Open Sound Meter's weighting.h and weighting.cpp,
+// Copyright (C) 2022 Pavel Smokotnin. See PROVENANCE.md for the pinned sources.
+use std::f64::consts::{E, TAU};
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Curve {
-    A,
-    C,
-}
-
-impl Curve {
-    // Unnormalized magnitude. Each high-pass contributes f/hypot(f, corner).
-    fn target(self, f: f64) -> f64 {
-        let c = (f / LOW.hypot(f) * HIGH / HIGH.hypot(f)).powi(2);
-        match self {
-            Self::A => c * f / MID[0].hypot(f) * f / MID[1].hypot(f),
-            Self::C => c,
-        }
-    }
-}
-
-// Real first-order sections keep the closely spaced low poles separate.
-#[derive(Clone)]
-struct Pole {
-    r: f64,
-    b0: f64,
-    b1: f64,
-    state: f64,
-}
-
-#[derive(Clone)]
-pub(super) struct Weighting {
-    poles: Vec<Pole>,
-    taps: [f64; ORDER + 1],
-    delay: [f64; ORDER],
-}
-
-impl Weighting {
-    pub(super) fn new(rate: usize, curve: Curve) -> Self {
-        let fs = rate as f64;
-        let mut poles = Vec::with_capacity(6);
-        let mut add = |corner: f64, high_pass: bool| {
-            let r = (-TAU * corner / fs).exp();
-            let (b0, b1) = if high_pass { (1., -1.) } else { (1. - r, 0.) };
-            poles.push(Pole {
-                r,
-                b0,
-                b1,
-                state: 0.,
-            });
-        };
-        for _ in 0..2 {
-            add(LOW, true);
-            add(HIGH, false);
-        }
-        if matches!(curve, Curve::A) {
-            for f in MID {
-                add(f, true);
-            }
-        }
-        let mut filter = Self {
-            poles,
-            taps: [0.; ORDER + 1],
-            delay: [0.; ORDER],
-        };
-        // Fit only the residual log magnitude. Midpoints avoid the 0/0 at DC.
-        // For the causal log response, k*c[k] comes from the cosine series.
-        const GRID: usize = 128;
-        let mut kc = [0.; ORDER + 1];
-        for i in 0..GRID {
-            let w = (i as f64 + 0.5) * std::f64::consts::PI / GRID as f64;
-            let ratio = curve.target(w * fs / TAU) / filter.pole_gain(C::from_polar(1., -w));
-            let log = 2. * ratio.ln() / GRID as f64;
-            for (k, term) in kc.iter_mut().enumerate().skip(1) {
-                *term += log * k as f64 * (w * k as f64).cos();
-            }
-        }
-        // Exponentiate the truncated series via H' = H (log H)'.
-        filter.taps[0] = 1.;
-        for n in 1..=ORDER {
-            filter.taps[n] = (1..=n).map(|k| kc[k] * filter.taps[n - k]).sum::<f64>() / n as f64;
-        }
-        let gain = filter.gain(TAU * 1000. / fs);
-        for tap in &mut filter.taps {
-            *tap /= gain;
-        }
-        filter
-    }
-
-    fn pole_gain(&self, z: C) -> f64 {
-        self.poles
-            .iter()
-            .map(|p| ((p.b0 + p.b1 * z) / (1. - p.r * z)).norm())
-            .product()
-    }
-    fn gain(&self, w: f64) -> f64 {
-        let z = C::from_polar(1., -w);
-        self.pole_gain(z)
-            * self
-                .taps
-                .iter()
-                .rev()
-                .fold(C::default(), |acc, b| acc * z + b)
-                .norm()
-    }
-    pub(super) fn reset(&mut self) {
-        self.delay.fill(0.);
-        for p in &mut self.poles {
-            p.state = 0.;
-        }
-    }
-    pub(super) fn step(&mut self, mut x: f64) -> f64 {
-        for p in &mut self.poles {
-            let y = p.b0 * x + p.state;
-            p.state = p.b1 * x + p.r * y;
-            x = y;
-        }
-        let out = self.taps[0] * x + self.delay[0];
-        for i in 1..ORDER {
-            self.delay[i - 1] = self.delay[i] + self.taps[i] * x;
-        }
-        self.delay[ORDER - 1] = self.taps[ORDER] * x;
-        out
-    }
+/// Unnormalized [b0,b1,b2,a0,a1,a2] sections in Field's existing cascade
+/// order. C uses the first two. A uses all four. Keep the f64 evaluation
+/// order of the former coefficient generator, including pow(e, x).
+pub(super) fn sections(rate: usize) -> [[f64; 6]; 4] {
+    let fs = rate as f64;
+    let period = 1. / fs;
+    let warp = |f: f64| 2. * fs * (TAU * f / (2. * fs)).atan();
+    let pole = |f| E.powf(-warp(f) * period);
+    let numerator = warp(12194.217);
+    let repeated = |f| {
+        let k = pole(f);
+        let gain = k * period * numerator;
+        [0., gain, -gain, 1., -2. * k, k * k]
+    };
+    let single = |f| [1., -1., 0., 1., -pole(f), 0.];
+    [
+        repeated(20.598997),
+        repeated(12194.217),
+        single(107.65265),
+        single(737.86223),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::RATES;
-
-    // Separate power-domain oracle, normalized at 1 kHz.
-    fn reference(f: f64, curve: Curve) -> f64 {
-        let power = |hz: f64| {
-            let x = hz * hz;
-            let c = (x * 12194.217_f64.powi(2)
-                / ((x + 20.598997_f64.powi(2)) * (x + 12194.217_f64.powi(2))))
-            .powi(2);
-            match curve {
-                Curve::C => c,
-                Curve::A => c * x * x / ((x + 107.65265_f64.powi(2)) * (x + 737.86223_f64.powi(2))),
-            }
-        };
-        10. * (power(f) / power(1000.)).log10()
-    }
+    use crate::dsp::{C, Detector, RATES};
 
     #[test]
-    fn response_to_nyquist() {
-        for rate in RATES {
-            let fs = rate as f64;
-            for curve in [Curve::A, Curve::C] {
-                let filter = Weighting::new(rate, curve);
-                assert!(filter.poles.iter().all(|p| p.r.abs() < 1.));
-                let gain = |f| filter.gain(TAU * f / fs);
-                assert_eq!(gain(0.), 0.);
-                assert!((gain(1000.) - 1.).abs() < 1e-12);
-                for n in -20..=13 {
-                    let f = 1000. * 10_f64.powf(n as f64 / 10.);
-                    if f < fs / 2. {
-                        let target = (reference(f, curve) * 10.).round() / 10.;
-                        assert!((20. * gain(f).log10() - target).abs() < 0.1);
-                    }
+    fn previous_field_response() {
+        // dB gains from 13fdbbe, in rate order. No coefficient fixture required.
+        // Each row is A then C at 20 Hz, 10 kHz and 99% of Nyquist.
+        let expected = [
+            [
+                [-50.353929187, -2.635295489, -4.094437673],
+                [-6.192457801, -4.541969019, -6.01141427],
+            ],
+            [
+                [-50.370875496, -2.654062696, -6.470292174],
+                [-6.204606486, -4.564513456, -8.397080104],
+            ],
+            [
+                [-50.373875257, -2.642950886, -7.240738239],
+                [-6.206774426, -4.553965564, -9.169231897],
+            ],
+            [
+                [-50.385479878, -2.553545737, -14.432372171],
+                [-6.215208952, -4.466495003, -16.367378969],
+            ],
+            [
+                [-50.386249761, -2.544881394, -15.628337138],
+                [-6.215770859, -4.457946448, -17.56377193],
+            ],
+            [
+                [-50.389190132, -2.508591144, -25.055580921],
+                [-6.217918661, -4.422085664, -26.992647537],
+            ],
+            [
+                [-50.389383296, -2.506030371, -26.447225617],
+                [-6.21805983, -4.419552423, -28.38439933],
+            ],
+        ];
+        assert_eq!(expected.len(), RATES.len());
+        for (rate, pair) in RATES.into_iter().zip(expected) {
+            let coeff = sections(rate);
+            for (count, [low, high, edge]) in [4, 2].into_iter().zip(pair) {
+                let mut detector = Detector::new(rate, &coeff[..count]);
+                for (hz, target) in [
+                    (20., low),
+                    (1000., 0.),
+                    (10000., high),
+                    (0.495 * rate as f64, edge),
+                ] {
+                    let z = C::from_polar(1., -TAU * hz / rate as f64);
+                    let gain = detector
+                        .filter
+                        .iter()
+                        .map(|s| {
+                            let [b0, b1, b2, _, a1, a2] = s.c;
+                            ((b0 + z * (b1 + z * b2)) / (1. + z * (a1 + z * a2))).norm()
+                        })
+                        .product::<f64>();
+                    assert!(
+                        (20. * gain.log10() - target).abs() < 1e-6,
+                        "{rate} Hz, {count} sections at {hz} Hz"
+                    );
                 }
-                let mut worst: f64 = 0.;
-                let mut audio: f64 = 0.;
-                for f in (0..=4096)
-                    .map(|i| 10. * (fs / 20.).powf(i as f64 / 4096.))
-                    .chain([fs / 2., fs * 0.495, 20000.])
-                    .filter(|&f| f <= fs / 2.)
-                {
-                    let err = 20. * gain(f).log10() - reference(f, curve);
-                    assert!(err.is_finite());
-                    worst = worst.max(err.abs());
-                    if f <= 20000. {
-                        audio = audio.max(err.abs());
+                // Settle for half a second, then measure 50 packets of a 1 kHz sine.
+                let packet: Vec<_> = (0..rate / 50)
+                    .map(|i| 0.1 * (TAU * 1000. * i as f64 / rate as f64).sin())
+                    .collect();
+                for i in 0..75 {
+                    if i == 25 {
+                        detector.sum = 0.;
                     }
+                    detector.process(&packet, [0., 0.]);
                 }
-                eprintln!("{rate} {curve:?} max error dB audio {audio:.6}, full {worst:.6}");
-                assert!(worst < 0.20);
-                assert!(audio < if rate == 32000 { 0.13 } else { 0.025 });
-            }
-        }
-    }
-
-    #[test]
-    fn streamed_levels_and_reset() {
-        for rate in RATES {
-            for curve in [Curve::A, Curve::C] {
-                let mut filter = Weighting::new(rate, curve);
-                for f in [20., 1000., 10000., (rate / 2 - 100) as f64] {
-                    filter.reset();
-                    assert_eq!(filter.step(0.), 0.);
-                    let mut energy = 0.;
-                    // 0.5 s to settle, then exactly 0.5 s of whole cycles.
-                    for i in 0..rate {
-                        let v = filter.step(0.1 * (TAU * f * i as f64 / rate as f64).sin());
-                        if i >= rate / 2 {
-                            energy += v * v;
-                        }
-                    }
-                    let db = 10. * (energy / (rate as f64 * 0.0025)).log10();
-                    assert!((db - reference(f, curve)).abs() < 0.20);
-                    assert!((db - 20. * filter.gain(TAU * f / rate as f64).log10()).abs() < 1e-7);
-                }
+                assert!((detector.sum / rate as f64 - 0.005).abs() < 1e-10);
             }
         }
     }

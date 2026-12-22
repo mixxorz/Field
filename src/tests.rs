@@ -7,9 +7,6 @@ use std::{f64::consts::TAU, fs};
 fn compare_reference() {
     let reference: Value =
         serde_json::from_str(include_str!("../fixtures/reference.json")).unwrap();
-    // Keep the former engine fixture intact, including its old A/C and dose values.
-    // SciPy oracle for the new weighting only. See PROVENANCE.md for the recipe.
-    let weighted: Value = serde_json::from_str(include_str!("../fixtures/weighted.json")).unwrap();
     for row in reference["rows"].as_array().unwrap() {
         let rate = row["rate"].as_u64().unwrap() as usize;
         let mut e = Engine::new(
@@ -45,18 +42,11 @@ fn compare_reference() {
             eprintln!("{rate} {k} {worst:e}");
             assert!(worst <= tol, "{rate} {k}: {worst:e}")
         };
-        let mut values: Vec<f64> = serde_json::from_value(row["values"].clone()).unwrap();
-        let updated: [f64; 5] = serde_json::from_value(weighted[rate.to_string()].clone()).unwrap();
-        for (i, v) in [0, 1, 3, 4, 5].into_iter().zip(updated) {
-            values[i] = v;
-        }
-        for (i, (expected, meter)) in values.iter().zip(&e.meters).enumerate() {
-            let tol = if i >= 4 { 1e-10 } else { 1e-6 };
-            assert!(
-                (meter.value.unwrap() - expected).abs() < tol,
-                "{rate} meter {i}"
-            );
-        }
+        compare(
+            "values",
+            e.meters.iter().map(|m| m.value.unwrap()).collect(),
+            1e-6,
+        );
         compare("avg", e.rta.avg.clone(), 1e-12);
         compare("peaks", e.rta.peaks.clone(), 1e-12);
         compare("centers", h.centers.clone(), 1e-10);

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// DSP derived in part from Open Sound Meter, Copyright (C) 2018, 2021, 2023
+// DSP derived in part from Open Sound Meter, Copyright (C) 2018, 2021–2023
 // Pavel Smokotnin. Field adaptations 2026. See PROVENANCE.md for source paths.
 use anyhow::{Result, ensure};
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex64 as C};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, f64::consts::TAU, sync::Arc};
+mod weighting;
 pub const N: usize = 16384;
 pub const RATES: [usize; 7] = [32000, 44100, 48000, 88200, 96000, 176400, 192000];
 pub const PPO: [usize; 6] = [48, 24, 12, 6, 3, 1];
@@ -96,27 +97,55 @@ impl Meter {
         self.observe(v)
     }
 }
-mod weighting;
-use weighting::{Curve, Weighting};
+#[derive(Clone, Default)]
+struct Section {
+    c: [f64; 6],
+    x: f64,
+    y: f64,
+}
+impl Section {
+    fn step(&mut self, v: f64) -> f64 {
+        let [b0, b1, b2, _, a1, a2] = self.c;
+        let out = b0 * v + self.x;
+        self.x = b1 * v - a1 * out + self.y;
+        self.y = b2 * v - a2 * out;
+        out
+    }
+}
 #[derive(Clone, Default)]
 struct Detector {
-    filter: Option<Weighting>,
+    filter: Vec<Section>,
     slow: f64,
     fast: f64,
     peak: f64,
     sum: f64,
 }
 impl Detector {
-    fn new(rate: usize, curve: Curve) -> Self {
+    fn new(rate: usize, sections: &[[f64; 6]]) -> Self {
+        let mut coeff = sections.to_vec();
+        let z = C::from_polar(1., -TAU * 1000. / rate as f64);
+        let gain = coeff
+            .iter()
+            .map(|[a, b, c, _, d, e]| ((*a + z * b + z * z * c) / (1. + z * d + z * z * e)).norm())
+            .product::<f64>();
+        for v in &mut coeff[0][..3] {
+            *v /= gain
+        }
         Self {
-            filter: Some(Weighting::new(rate, curve)),
+            filter: coeff
+                .into_iter()
+                .map(|c| Section {
+                    c,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         }
     }
     fn process(&mut self, block: &[f64], d: [f64; 2]) {
         for &x in block {
             let mut y = x;
-            if let Some(f) = &mut self.filter {
+            for f in &mut self.filter {
                 y = f.step(y)
             }
             let p = y * y;
@@ -406,9 +435,10 @@ pub struct Engine {
 impl Engine {
     pub fn new(rate: usize, slots: Vec<Slot>, offset: Option<f64>) -> Self {
         assert!(RATES.contains(&rate));
+        let sections = weighting::sections(rate);
         let det = [
-            Detector::new(rate, Curve::A),
-            Detector::new(rate, Curve::C),
+            Detector::new(rate, &sections),
+            Detector::new(rate, &sections[..2]),
             Detector::default(),
         ];
         Self {
@@ -438,8 +468,9 @@ impl Engine {
             d.sum = 0.;
             d.slow = 0.;
             d.fast = 0.;
-            if let Some(f) = &mut d.filter {
-                f.reset();
+            for s in &mut d.filter {
+                s.x = 0.;
+                s.y = 0.
             }
         }
         self.meters.fill_with(Meter::default);

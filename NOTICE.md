@@ -6,8 +6,9 @@ Field is an independent Rust/GPUI application. Its DSP derives in part from
 by Pavel Smokotnin and contributors, also under GPL-3.0-or-later. Field does
 not link the OSM application or use a Qt or Python runtime.
 
-* Earlier versions used OSM weighting code, copyright © 2022 Pavel Smokotnin.
-  Field now designs A and C filters independently in Rust from standard equations.
+* OSM weighting code, copyright © 2022 Pavel Smokotnin. Field adapts the
+  exponential coefficient calculations to Rust in src/dsp/weighting.rs, with
+  double precision and 1 kHz normalization. See PROVENANCE.md.
 * Meter and Leq references, copyright © 2018 and 2023 Pavel Smokotnin. Field
   adapts energy-domain calculations to 100 ms rolling blocks and uses exponential
   squared-pressure integration for Fast and Slow.

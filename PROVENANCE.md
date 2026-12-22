@@ -7,86 +7,65 @@ by Pavel Smokotnin and contributors. All OSM references below use commit
 the original [license text](LICENSE) and [attribution](NOTICE.md).
 Field does not link OSM or require a Python or Qt runtime.
 
-## Independent A and C weighting
+## A and C weighting
 
-The [Rust design](src/dsp/weighting.rs) uses the analytical targets in
-[IEC 61672-1:2013](https://webstore.iec.ch/en/publication/5708), Annex E.
-[Rimell, Mansfield and Paddan (2015)](https://pmc.ncbi.nlm.nih.gov/articles/PMC4331191/)
-give the analog transfer functions and corner frequencies. Field follows
-the established matched-z plus FIR correction design. See the
-[48 kHz A-weighting example, section 3, equations 4–5](https://doi.org/10.3390/s21030732)
-and [Gunness and Chauhan, section 2](https://www.khabdha.org/wp-content/uploads/2008/03/optimizing-the-magnitude-response-of-mzt-filters-mzti-2007.pdf)
-for FIR correction of matched-z magnitude. To fit all seven rates and both
-curves, Field uses [cepstral spectral factorization](https://sep.stanford.edu/sep/prof/fgdp3/fgdp_03.pdf).
-The midpoint grid and truncation order are Field choices. The 48 kHz
-paper's trial-fitted two-tap coefficients apply to its particular filter.
-
-Why choose this over Rimell et al.’s bilinear method? With their corner
-prewarping (equations 5–6), replace each frequency and corner below by
-tan(πf/fs) and renormalize at 1 kHz. At 48 kHz this gives A/C errors of
-+0.700/+0.696 dB at 8 kHz, −3.035/−3.038 at 16 kHz and −11.748/−11.751
-at 20 kHz. The bilinear response goes to zero at Nyquist. This comparison
-uses the equations at those exact frequencies, not a class test. Their
-Table 3 reports 35 kHz as the minimum filter rate for their IEC Class 1
-tolerance analysis, above Field’s lowest input rate. The corrected
-matched-z design tracks the analytical target more closely at the upper end
-without resampling. Its cost is a short additional FIR per weighted sample.
-
-For frequency f in Hz, define H(f,p) = f / hypot(f,p) and L(f,p) = p / hypot(f,p).
-C magnitude is [H(f,20.598997) × L(f,12194.217)]². A multiplies this by
-H(f,107.65265) × H(f,737.86223). Divide each by its value at 1 kHz.
-
-At engine creation each real pole maps to r = exp(−2πp/fs). The first-order
-sections use denominator 1 − r z⁻¹ with numerator 1 − z⁻¹ for high-pass or
-1 − r for low-pass. Their magnitudes alone depart from the target near Nyquist.
-Field samples the log target-to-cascade ratio at 128 equally spaced midpoints
-from DC to Nyquist, takes 16 causal cosine coefficients and exponentiates that
-series to obtain a 17-tap FIR correction. The combined response is normalized
-at 1 kHz. Processing uses f64 state across packets. Recovery clears both the
-pole and FIR histories without redesigning the filters. Z remains a bypass.
-
-### Digital validation
-
-The former [coefficient table](https://github.com/mixxorz/Field/blob/13fdbbe9538b8c27165b216d39f5fb0847884b8c/src/sections.json)
-used OSM [weighting.h](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.h)
+Field implements OSM’s exponential discretization in [Rust](src/dsp/weighting.rs).
+This is a GPL adaptation of Pavel Smokotnin’s 2022
+[weighting.h](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.h)
 and [weighting.cpp](https://github.com/psmokotnin/osm/blob/1e08de2322f5e8849e1ba39e1d3993187a7cc75c/src/math/weighting.cpp).
-For the comparison evaluate each former section as B(z)/A(z) at z = exp(j2πf/fs),
-cascade the first two for C or all four for A, and normalize at 1 kHz.
-The table shows worst absolute dB errors across both curves on 50,000 log
-samples from 10 Hz through Nyquist plus the exact upper audio boundary and
-99% of Nyquist. Audio ends at min(20 kHz, fs/2). Δ compares old and new directly.
+The engine computes four sections once at initialization. It needs no C++
+generator, stored coefficient table or OSM runtime.
 
-| fs (kHz) | Old audio | New audio | Audio Δ | Old at 99% Nyquist | New at 99% Nyquist | New through Nyquist |
-|---|---:|---:|---:|---:|---:|---:|
-|32|2.6221|0.1261|2.4960|2.5132|0.0356|0.1261|
-|44.1|2.9956|0.0223|2.9733|4.0156|0.0426|0.1519|
-|48|2.4977|0.0099|2.5077|4.3874|0.0443|0.1576|
-|88.2|0.6972|0.0042|0.6953|6.3800|0.0524|0.1845|
-|96|0.5858|0.0038|0.5821|6.5572|0.0530|0.1866|
-|176.4|0.1705|0.0043|0.1700|7.3112|0.0556|0.1950|
-|192|0.1437|0.0044|0.1410|7.3656|0.0558|0.1956|
+For sample rate fs and corner f in Hz, let w(f) = 2 fs atan(2π f / (2 fs)),
+k = exp(−w(f)/fs) and q = z⁻¹. The poles lie inside the unit circle.
 
-At exact one-third-octave frequencies 1000 × 10^(n/10) Hz for n = −20…13
-below Nyquist, maximum error was 0.040 dB against the equations or 0.058 dB
-against targets rounded to tenths. This is inside even a ±0.1 dB engineering
-budget at those points. IEC Table 3 has frequency- and class-specific acceptance
-limits for the complete instrument. These digital tests omit microphone,
-converter, antialiasing, acoustic response and measurement uncertainty and
-establish no class rating. At 32 kHz the 20 kHz band is unavailable. Nyquist
-itself is a transfer-function endpoint, unsuitable for a sine-level test.
+* C uses two repeated-pole sections at 20.598997 and 12194.217 Hz, each
+  with transfer function (k / fs) w(12194.217) q (1 − q) / (1 − k q)².
+* A cascades those same sections followed by two single-pole sections at
+  107.65265 and 737.86223 Hz, each with transfer function (1 − q) / (1 − k q).
+* As before, Field uses f64 throughout, normalizes each complete cascade
+  to unity at 1 kHz and bypasses the filters for Z. Detector states remain
+  separate and recovery resets state without recalculating coefficients.
 
-Run `cargo test --locked weighting -- --nocapture` for response sweeps and
-streamed tones. The original [multitone fixture](fixtures/reference.json)
-remains unchanged. [reference.py](fixtures/reference.py) also computes
-[weighted.json](fixtures/weighted.json) independently using SciPy frequency
-responses, a DCT, FFT exponentiation and whole-vector filtering. It supplies
-A Slow, C Fast, A Leq, NIOSH and OSHA PEL for the same one-second 125 Hz and
-4231 Hz tones with seeded noise. The maximum level change was 0.2332 dB at
-32 kHz. The tests keep the original Z peak, RTA, peaks and history.
-Existing calibration offsets remain valid for the same 1 kHz sensitivity.
-Recheck broadband reference matches because A/C frequency response changed.
+### Response and limitations
 
-[upstream.sha256](upstream.sha256) covers the GPL text and both
+The reference is the [last stored Field table](https://github.com/mixxorz/Field/blob/13fdbbe9538b8c27165b216d39f5fb0847884b8c/src/sections.json).
+On Linux all 28 unnormalized section arrays matched it exactly. Evaluating
+B(z)/A(z) for both cascades normalized at 1 kHz gave zero change across
+50,000 logarithmic points per rate from 10 Hz through Nyquist. Other math
+libraries may differ in their last bits. Run `cargo test --locked weighting`
+for frozen response points and packetized 1 kHz levels, and
+`cargo test --locked compare_reference` for the unchanged multitone, noise,
+dose and spectrum fixtures from the former Qt engine.
+
+The retained response differs from the continuous targets in
+[IEC 61672-1:2013, Annex E](https://webstore.iec.ch/en/publication/5708).
+[Rimell, Mansfield and Paddan](https://pmc.ncbi.nlm.nih.gov/articles/PMC4331191/)
+give the analog equations. For comparison, normalize those magnitudes at
+1 kHz too. The table gives the larger absolute deviation across A and C in
+dB. The audio sweep includes its exact upper endpoint of min(20 kHz, fs/2).
+The last column is a numerical edge diagnostic, mostly outside the audio band.
+
+| fs (kHz) | Worst from 10 Hz to audio limit | At 99% of Nyquist |
+|---|---:|---:|
+|32|2.622|2.513|
+|44.1|2.996|4.016|
+|48|2.498|4.387|
+|88.2|0.697|6.380|
+|96|0.586|6.557|
+|176.4|0.170|7.311|
+|192|0.144|7.366|
+
+A change to a different discretization would change existing measurements.
+For example, corner prewarping and the bilinear transform in Rimell et al.
+give about −11.75 dB error at 20 kHz with 48 kHz sampling, whereas Field’s
+retained C response is about +2.50 dB above target there. At 32 kHz the
+20 kHz band is unavailable. Nyquist itself is a transfer-function limit.
+IEC Table 3 acceptance limits vary by frequency and class and apply to
+the complete instrument. These digital comparisons establish no class
+rating or acoustic calibration.
+
+[upstream.sha256](upstream.sha256) covers the GPL text and the two
 [audio build archives](legal/README.md). Packaging checks the archived inputs.
 
 ## Pinned design references
