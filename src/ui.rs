@@ -495,7 +495,9 @@ impl Ui {
                 if let Some((mode, panel)) = next {
                     self.mode = mode;
                     if panel == "report" {
-                        self.open_report("fixtures/session.field".into()).unwrap();
+                        self.open_report("fixtures/midnight.field".into()).unwrap();
+                        self.fields = vec!["1".into(), "30".into()];
+                        self.apply_range().unwrap();
                     } else {
                         self.report = None;
                         self.show(panel);

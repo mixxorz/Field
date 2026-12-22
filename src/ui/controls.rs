@@ -27,6 +27,10 @@ fn on(v: bool) -> String {
 impl Ui {
     pub(super) fn housekeeping(&mut self) -> bool {
         let mut change = self.updates.tick(self.l.prefs.data["autoUpdates"] == true);
+        if self.panel == "report" && self.follow && self.l.log.is_none() {
+            self.follow = false;
+            change = true;
+        }
         if self.panel == "report" && self.follow && self.reload.elapsed().as_secs() >= 2 {
             if let Err(e) = self.reload_report() {
                 self.l.error = e.to_string();
@@ -41,13 +45,25 @@ impl Ui {
         change
     }
     fn reload_report(&mut self) -> Result<()> {
-        let path = self
-            .report
-            .as_ref()
+        let current = self.report.as_ref().context("Choose a session")?;
+        let fresh = Report::read(&current.path)?;
+        ensure!(fresh.meta == current.meta, "Session changed");
+        // Reload full restores the complete range but never resumes a snapshot.
+        self.fields = vec!["0".into(), format!("{:.3}", fresh.duration())];
+        self.report = Some(fresh);
+        self.scroll = 0;
+        self.reload = Instant::now();
+        Ok(())
+    }
+    pub(super) fn apply_range(&mut self) -> Result<()> {
+        self.follow = false;
+        self.report
+            .as_mut()
             .context("Choose a session")?
-            .path
-            .clone();
-        self.open_report(path)
+            .select(self.fields[0].parse()?, self.fields[1].parse()?)?;
+        self.scroll = 0;
+        self.edit = None;
+        Ok(())
     }
     pub(super) fn open_report(&mut self, path: PathBuf) -> Result<()> {
         let report = Report::read(&path)?;
@@ -293,6 +309,9 @@ impl Ui {
             ("report", _) => (0., self.report.as_ref().unwrap().duration()),
             _ => (-200., 300.),
         };
+        if self.panel == "report" {
+            self.follow = false;
+        }
         self.fields[i] = (value + if up { 1. } else { -1. })
             .clamp(lo, hi)
             .to_string();
@@ -414,6 +433,9 @@ impl Ui {
             return Ok(());
         }
         if k.key == "enter" {
+            if self.panel == "report" {
+                return self.apply_range();
+            }
             if self.panel == "graph" {
                 self.apply_plot()?;
                 self.edit = None;
@@ -489,6 +511,9 @@ impl Ui {
             )
         }
         self.replace = false;
+        if self.panel == "report" {
+            self.follow = false;
+        }
         if self.panel == "graph" {
             let _ = self.apply_plot();
         }
@@ -862,15 +887,12 @@ impl Ui {
                     .into(),
             )?,
             "reload" => self.reload_report()?,
-            "apply" => {
-                self.follow = false;
-                self.report
-                    .as_mut()
-                    .unwrap()
-                    .select(self.fields[0].parse()?, self.fields[1].parse()?)?;
-                self.scroll = 0
+            "apply" => self.apply_range()?,
+            "pdf" | "csv" | "png" => {
+                self.apply_range()?;
+                self.picker(id.into(), cx)
             }
-            "pdf" | "csv" | "png" | "field" => self.picker(id.into(), cx),
+            "field" => self.picker(id.into(), cx),
             "cal" => {
                 ensure!(!self.l.demo(), "Select a hardware input to calibrate");
                 self.show(id)
@@ -1062,21 +1084,35 @@ impl Ui {
             let Some(r) = self.report.as_ref() else {
                 return;
             };
+            // The report is modal over the running capture. Only its controls
+            // receive input. Keep the same maximum footprint as the Qt dialog.
             f.hits.clear();
-            f.rect([0., 0., w, h], BG);
-            if w >= 1100. {
-                f.strong(13., 12., 15., WHITE, "Session report")
-            }
-            let left = if w >= 1100. { 145. } else { 0. };
-            f.text(left + 13., 14., 12., WHITE, "Range (s)");
-            self.input(f, left + 80., 8., 105., 0);
-            f.text(left + 191., 13., 12., MUTED, "to");
-            self.input(f, left + 212., 8., 105., 1);
-            f.btn(left + 323., 8., 58., "apply", "Apply");
-            f.btn(left + 386., 8., 84., "reload", "Reload full");
-            if self.follow {
-                f.text(left + 474., 13., 11., ORANGE, "Following live")
-            }
+            f.ops.push(Paint::Grid([0., 0., w, h], 0x000000a8));
+            let width = (w - 24.).min(1160.);
+            let height = (h - 32.).min(850.);
+            let (x, y) = (((w - width) / 2.).floor(), ((h - height) / 2.).floor());
+            let (w, h) = (width, height);
+            f.rect([x - 1., y - 1., w + 2., h + 2.], 0x494a4b);
+            f.rect([x, y, w, h], PANEL);
+            f.rect([x, y, w, 31.], SUB);
+            let live = self.l.log.as_ref().is_some_and(|log| log.path == r.path);
+            let title = if self.follow {
+                "Live history   ·   Change range to pause"
+            } else if live {
+                "History snapshot"
+            } else {
+                "Session report"
+            };
+            f.strong(x + 14., y + 6., 15., WHITE, title);
+            f.text(x + w - 55., y + 8., 12., MUTED, "UTC");
+            let y = y + 32.;
+            let h = h - 32.;
+            f.text(x + 13., y + 14., 12., WHITE, "Range (s)");
+            self.input(f, x + 80., y + 8., 105., 0);
+            f.text(x + 191., y + 13., 12., MUTED, "to");
+            self.input(f, x + 212., y + 8., 105., 1);
+            f.btn(x + 323., y + 8., 58., "apply", "Apply");
+            f.btn(x + 386., y + 8., 84., "reload", "Reload full");
             for (i, (key, label)) in [
                 ("csv", "CSV"),
                 ("png", "Chart PNG"),
@@ -1086,33 +1122,43 @@ impl Ui {
             .iter()
             .enumerate()
             {
-                f.btn(w - 382. + 93. * i as f32, 8., 86., key, label)
+                f.btn(x + w - 382. + 93. * i as f32, y + 8., 86., key, label)
             }
+            let (ox, oy) = (x, y + 40.);
             let mut g = Frame::default();
             let height = (h - 117.).max(125. + r.series.len() as f32 * 53.);
             crate::chart::chart(&mut g, r, w, height, None);
             let k = (h - 117.) / height;
             for op in g.ops {
                 match op {
-                    Paint::Text((x, y), size, c, s, _, _) => {
-                        f.text(x, 40. + y * k, size * k, c, &short(&s, (w / 8.) as usize))
+                    Paint::Text((x, y), size, c, s, _, _) => f.text(
+                        ox + x,
+                        oy + y * k,
+                        size * k,
+                        c,
+                        &short(&s, (w / 8.) as usize),
+                    ),
+                    Paint::Line((x, y), (u, v), c) => {
+                        f.line((ox + x, oy + y * k), (ox + u, oy + v * k), c)
                     }
-                    Paint::Line((x, y), (u, v), c) => f.line((x, 40. + y * k), (u, 40. + v * k), c),
                     _ => {}
                 }
             }
-            f.rect([10., h - 75., w - 20., 68.], SUB);
+            f.rect([x + 10., y + h - 75., w - 20., 68.], SUB);
+            if r.notes.is_empty() {
+                f.text(x + 18., y + h - 69., 12., MUTED, "No notes or alarm events")
+            }
             for (i, s) in r.notes.iter().skip(self.scroll).take(3).enumerate() {
                 f.field(
-                    [10., h - 76. + i as f32 * 19., w - 130., 26.],
+                    [x + 10., y + h - 76. + i as f32 * 19., w - 130., 26.],
                     MUTED,
                     s,
                     false,
                 )
             }
             if r.notes.len() > 3 {
-                f.btn(w - 112., h - 64., 40., "back", "↑");
-                f.btn(w - 64., h - 64., 40., "next", "↓")
+                f.btn(x + w - 112., y + h - 64., 40., "back", "↑");
+                f.btn(x + w - 64., y + h - 64., 40., "next", "↓")
             }
             return;
         }

@@ -421,3 +421,44 @@ fn compressed_scroll_and_seek_match_uncached_pixels() {
         }
     }
 }
+
+#[test]
+fn report_range_uses_utc_and_selectable_event_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Report::read("fixtures/midnight.field".as_ref()).unwrap();
+    r.select(1., 30.).unwrap();
+    assert_eq!(r.title(), "Sound check");
+    assert_eq!(r.notes.len(), 30);
+    assert_eq!(r.range, 10..301);
+    let pdf = dir.path().join("Selected.pdf");
+    r.export(&pdf, "pdf").unwrap();
+    let bytes = fs::read(&pdf).unwrap();
+    let has = |v: &[u8]| bytes.windows(v.len()).any(|w| w == v);
+    assert!(has(b"/ToUnicode") && has(b"/FontFile2") && has(b"/Count 5"));
+    assert!(!has(b"/Subtype /Image"));
+    // Independent reader where Poppler is installed. No runtime requirement.
+    let result = std::process::Command::new("pdftotext")
+        .arg("-layout")
+        .arg(&pdf)
+        .arg("-")
+        .output();
+    if let Err(e) = &result
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        return;
+    }
+    let out = result.unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let pages: Vec<_> = text.split('\x0c').collect();
+    assert!(pages[0].lines().next().unwrap().trim() == "Sound check");
+    for page in &pages[..3] {
+        assert!(
+            page.lines()
+                .any(|line| line.contains("23:59:45") && line.contains("00:00:14"))
+        );
+    }
+    assert!(!text.contains("Outside selection"));
+    assert_eq!(pages[3].matches("Café déjà vu").count(), 29);
+    assert!(pages[4].contains("Café déjà vu 30"));
+}
