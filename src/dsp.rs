@@ -2,7 +2,7 @@
 // Port of Open Sound Meter weighting.cpp, leq.cpp and meter.cpp,
 // Copyright (C) 2022 Pavel Smokotnin. Field modifications 2026.
 use anyhow::{Result, ensure};
-use rustfft::{Fft, FftPlanner, num_complex::Complex64 as C};
+use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex64 as C};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -169,8 +169,9 @@ impl Detector {
     }
 }
 struct Fourier {
-    plan: Arc<dyn Fft<f64>>,
+    plan: Arc<dyn RealToComplex<f64>>,
     hann: Vec<f64>,
+    input: Vec<f64>,
     data: Vec<C>,
     scratch: Vec<C>,
     power: Vec<f64>,
@@ -179,26 +180,28 @@ struct Fourier {
 }
 impl Fourier {
     fn new() -> Self {
-        let plan = FftPlanner::new().plan_fft_forward(N);
+        let plan = RealFftPlanner::new().plan_fft_forward(N);
         let hann: Vec<_> = (0..N)
             .map(|i| 0.5 - 0.5 * (TAU * i as f64 / (N - 1) as f64).cos())
             .collect();
         Self {
-            scratch: vec![C::default(); plan.get_inplace_scratch_len()],
+            scratch: plan.make_scratch_vec(),
+            input: plan.make_input_vec(),
+            data: plan.make_output_vec(),
             plan,
             spec_norm: 1. / hann.iter().sum::<f64>().powi(2),
             rta_norm: 2. / (N as f64 * hann.iter().map(|x| x * x).sum::<f64>()),
             hann,
-            data: vec![C::default(); N],
             power: vec![0.; N / 2 + 1],
         }
     }
     fn transform(&mut self, block: &[f64], spec: bool) -> &[f64] {
-        for ((o, x), h) in self.data.iter_mut().zip(block).zip(&self.hann) {
-            *o = C::new(x * h, 0.)
+        for ((o, x), h) in self.input.iter_mut().zip(block).zip(&self.hann) {
+            *o = x * h
         }
         self.plan
-            .process_with_scratch(&mut self.data, &mut self.scratch);
+            .process_with_scratch(&mut self.input, &mut self.data, &mut self.scratch)
+            .expect("fixed FFT14 buffers");
         let norm = if spec { self.spec_norm } else { self.rta_norm };
         for (p, c) in self.power.iter_mut().zip(&self.data) {
             *p = c.norm_sqr() * norm
@@ -307,6 +310,18 @@ impl Rta {
         self.buf.clear()
     }
 }
+// Four independent f64 sums let the compiler vectorize the contiguous segment of each sparse band.
+fn weighted_power(weights: &[f64], values: &[f64]) -> f64 {
+    let (a, ar) = weights.as_chunks::<4>();
+    let (b, br) = values.as_chunks::<4>();
+    let mut sums = [0.0; 4];
+    for (w, v) in a.iter().zip(b) {
+        for j in 0..4 {
+            sums[j] += w[j] * v[j];
+        }
+    }
+    sums.iter().sum::<f64>() + ar.iter().zip(br).map(|(w, v)| w * v).sum::<f64>()
+}
 // OSM FrequencyBasedSeriesHelper::iterate uses f32 edges, skipping empty bands.
 pub struct History {
     pub rate: usize,
@@ -392,7 +407,7 @@ impl History {
                     self.weights
                         .iter()
                         .map(|(i, w)| {
-                            let mean = w.iter().zip(&p[*i..]).map(|(a, b)| a * b).sum::<f64>();
+                            let mean = weighted_power(w, &p[*i..*i + w.len()]);
                             db(mean.max(1e-16)) as f32
                         })
                         .collect(),
@@ -569,5 +584,51 @@ impl Engine {
             }
         }
         Ok(complete)
+    }
+}
+
+#[cfg(test)]
+mod spectral_tests {
+    use super::*;
+
+    #[test]
+    fn real_fft_preserves_endpoints_and_off_bin_power() {
+        let mut fft = Fourier::new();
+        let input: Vec<_> = (0..N)
+            .map(|i| {
+                0.1 + 0.07 * (-1.0f64).powi(i as i32)
+                    + 0.3 * (TAU * 87.25 * i as f64 / N as f64).sin()
+            })
+            .collect();
+        for spec in [true, false] {
+            let norm = if spec { fft.spec_norm } else { fft.rta_norm };
+            fft.transform(&input, spec);
+            for k in [0, 1, 86, 87, 88, N / 2 - 1, N / 2] {
+                let direct: C = input
+                    .iter()
+                    .zip(&fft.hann)
+                    .enumerate()
+                    .map(|(i, (x, h))| C::from_polar(x * h, -TAU * (i * k % N) as f64 / N as f64))
+                    .sum();
+                assert!((fft.power[k] - direct.norm_sqr() * norm).abs() < 1e-13);
+            }
+        }
+        assert!(fft.transform(&vec![0.; N], true).iter().all(|&v| v == 0.));
+    }
+
+    #[test]
+    fn weighted_reduction_includes_partial_groups() {
+        let weights = [
+            0.1, 0.3, 0.01, 0.2, 0.16, 0.1, 0.001, 0.05, 0.01, 0.01, 0.059,
+        ];
+        let power = [0.01, 0.4, 0.33, 0.7, 0., 0.02, 0.003, 0.4, 0.1, 0.02, 0.8];
+        for end in 1..=weights.len() {
+            let expected = weights[..end]
+                .iter()
+                .zip(power)
+                .map(|(w, p)| w * p)
+                .sum::<f64>();
+            assert!((weighted_power(&weights[..end], &power[..end]) - expected).abs() < 1e-15);
+        }
     }
 }

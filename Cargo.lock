@@ -1924,7 +1924,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "libloading",
- "rustfft",
+ "realfft",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5730,6 +5730,15 @@ dependencies = [
  "once_cell",
  "smallvec",
  "yoke",
+]
+
+[[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]
