@@ -1,51 +1,17 @@
-name: CI
+name: GPUI Windows fill diagnostic
 on:
   push:
-  pull_request:
+    branches: [diagnostic/windows-gpui-fills]
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-15]
-    runs-on: ${{ matrix.runner }}
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      MACOSX_DEPLOYMENT_TARGET: '14.0'
+  fill:
+    runs-on: windows-2025
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - run: rustup update stable --no-self-update
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libportaudio2 libxkbcommon-x11-dev libfontconfig-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev mesa-vulkan-drivers xvfb
-          python3 -m unittest test_plan
-          cargo fmt --check
-      - run: cargo test --locked
-      - if: runner.os == 'Linux'
-        run: |
-          xvfb-run -a cargo run --locked -- --smoke --spectrogram --require-driver
-          timeout 25 python3 fixtures/alsa.py target/debug/field
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-  plan:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - id: meta
-        run: python3 packaging_src/plan.py
-  native:
-    needs: plan
-    uses: ./.github/workflows/packages.yml
-    with:
-      version: ${{ needs.plan.outputs.version }}
-      tag: pr-${{ github.sha }}
+      - run: cargo build --locked --release --example quad
+      - run: ./target/release/examples/quad.exe
