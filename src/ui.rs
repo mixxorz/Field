@@ -60,6 +60,7 @@ fn shape(w: &Window, text: String, size: f32, face: Face, c: u32) -> ShapedLine 
 }
 enum Paint {
     Box(Rect, u32),
+    Grid(Rect, u32),
     Text(Pt, f32, u32, String, Face, f32),
     Line(Pt, Pt, u32),
     Image(Rect, Arc<RenderImage>),
@@ -239,6 +240,7 @@ impl Frame {
     fn paint(self, w: &mut Window, cx: &mut App) {
         for op in self.ops {
             match op {
+                Paint::Grid(r, c) => w.paint_quad(fill(bounds(r), rgba(c))),
                 Paint::Box(r, c) => {
                     if !(self.software_fills && r[2] * r[3] >= 4096. && paint_swatch(w, r, c)) {
                         w.paint_quad(fill(bounds(r), rgb(c)));
@@ -898,7 +900,7 @@ fn freq(v: f64) -> String {
         format!("{}", (v * 10.).round() / 10.)
     }
 }
-fn axes(f: &mut Frame, [x, y, w, h]: Rect, axis: &str, top: f64) {
+fn axes(f: &mut Frame, [x, y, w, h]: Rect, axis: &str, top: f64, spectrogram: bool) {
     let ticks = match axis {
         "Linear" => (0..=10).map(|i| (i as f64 * 2000.).max(20.)).collect(),
         "Third octave" => (-16..14)
@@ -911,11 +913,17 @@ fn axes(f: &mut Frame, [x, y, w, h]: Rect, axis: &str, top: f64) {
     };
     let mut last = -50.;
     for t in ticks {
-        if t > top {
+        if t > top || (spectrogram && w < 975. && (t == 800. || t == 1250.)) {
             continue;
         }
         let p = x + w * scale(t, top, axis);
-        f.rect([p, y, 1., h], 0x242528);
+        if spectrogram {
+            // The grid sits on top of measured pixels. Keep narrow peaks visible
+            // even when their centers coincide with a frequency tick.
+            f.ops.push(Paint::Grid([p, y, 1., h], 0xc2c2c240));
+        } else {
+            f.rect([p, y, 1., h], 0x242528);
+        }
         if p - last >= 38. {
             f.center(p, y + h + 4., 10., MUTED, &freq(t));
             last = p
@@ -970,7 +978,7 @@ impl Ui {
         let rect = [62., t + 44., w - 91., height - 72.];
         let [x, y, b, h] = rect;
         let top = 20000f64.min(e.rate as f64 / 2.);
-        axes(f, rect, axis, top);
+        axes(f, rect, axis, top, false);
         let (hi, lo, cal) = p.bounds(e.offset);
         let offset = if cal { e.offset.unwrap() } else { 0. };
         let unit = if cal { "dB SPL" } else { "dBFS" };
@@ -1094,7 +1102,13 @@ impl Ui {
         self.plot = rect;
         let [x, y, b, h] = rect;
         let top = 20000f64.min(hist.rate as f64 / 2.);
-        let n = (h / 30.).floor().clamp(2., 5.) as usize;
+        let n = if h > 360. {
+            8
+        } else if h >= 80. {
+            4
+        } else {
+            2
+        };
         let _ = s.update(
             hist,
             (b * dpr).round() as usize,
@@ -1107,9 +1121,10 @@ impl Ui {
         if let Some(img) = &s.image {
             f.ops.push(Paint::Image(rect, img.clone()))
         }
-        axes(f, rect, "Log", top);
+        axes(f, rect, "Log", top, true);
         for i in 0..=n {
             let j = y + h * (1. - i as f32 / n as f32);
+            f.ops.push(Paint::Grid([x, j, b, 1.], 0xd6d6d64a));
             let dt = seconds as f32 * i as f32 / n as f32;
             f.center(
                 31.,

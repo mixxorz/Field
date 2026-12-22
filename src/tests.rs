@@ -81,6 +81,8 @@ fn migrate_legacy() {
     assert_eq!(p.idx(&format!("channels/{}", identity(&d, 0))), 43);
     assert_eq!(p.data[format!("offset/{}", identity(&d, 43))], 121.25);
     assert_eq!(p.data["levelColors"]["0/dB SPL"][0], 85);
+    assert_eq!(p.data["plot"]["Floor"], -83);
+    assert_eq!(p.data["plot"]["Ceiling"], -22);
     assert_eq!(p.bounds(Some(120.)), (122., 58., true));
     assert_eq!(p.bounds(None), (2., -62., false));
     p.save().unwrap();
