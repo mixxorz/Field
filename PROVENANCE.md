@@ -11,9 +11,26 @@ Field does not link OSM or require a Python or Qt runtime.
 
 The [Rust design](src/dsp/weighting.rs) uses the analytical targets in
 [IEC 61672-1:2013](https://webstore.iec.ch/en/publication/5708), Annex E.
-[Rimell et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC4331191/)
-give the analog transfer functions and corner frequencies. Field uses a
-different digital approximation from their bilinear design.
+[Rimell, Mansfield and Paddan (2015)](https://pmc.ncbi.nlm.nih.gov/articles/PMC4331191/)
+give the analog transfer functions and corner frequencies. Field follows
+the established matched-z plus FIR correction design. See the
+[48 kHz A-weighting example, section 3, equations 4–5](https://doi.org/10.3390/s21030732)
+and [Gunness and Chauhan, section 2](https://www.khabdha.org/wp-content/uploads/2008/03/optimizing-the-magnitude-response-of-mzt-filters-mzti-2007.pdf)
+for FIR correction of matched-z magnitude. To fit all seven rates and both
+curves, Field uses [cepstral spectral factorization](https://sep.stanford.edu/sep/prof/fgdp3/fgdp_03.pdf).
+The midpoint grid and truncation order are Field choices. The 48 kHz
+paper's trial-fitted two-tap coefficients apply to its particular filter.
+
+Why choose this over Rimell et al.’s bilinear method? With their corner
+prewarping (equations 5–6), replace each frequency and corner below by
+tan(πf/fs) and renormalize at 1 kHz. At 48 kHz this gives A/C errors of
++0.700/+0.696 dB at 8 kHz, −3.035/−3.038 at 16 kHz and −11.748/−11.751
+at 20 kHz. The bilinear response goes to zero at Nyquist. This comparison
+uses the equations at those exact frequencies, not a class test. Their
+Table 3 reports 35 kHz as the minimum filter rate for their IEC Class 1
+tolerance analysis, above Field’s lowest input rate. The corrected
+matched-z design tracks the analytical target more closely at the upper end
+without resampling. Its cost is a short additional FIR per weighted sample.
 
 For frequency f in Hz, define H(f,p) = f / hypot(f,p) and L(f,p) = p / hypot(f,p).
 C magnitude is [H(f,20.598997) × L(f,12194.217)]². A multiplies this by
