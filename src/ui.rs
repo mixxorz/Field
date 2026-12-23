@@ -597,8 +597,16 @@ impl Ui {
         let measure =
             |s: String, sz, face| f32::from(shape(window, s, sz, face, WHITE).width()).ceil();
         let device_width = measure(l.dev.name.clone(), 12., Face::Normal) + 32.;
-        let cw = measure(format!("Ch {}", l.dev.channels), 12., Face::Normal) + 34.;
-        let rate = format!("{} kHz", e.rate as f32 / 1000.);
+        let cw = if l.dev.channels > 0 {
+            measure(format!("Ch {}", l.dev.channels), 12., Face::Normal) + 34.
+        } else {
+            0.
+        };
+        let rate = if l.dev.supported() {
+            format!("{} kHz", e.rate as f32 / 1000.)
+        } else {
+            String::new()
+        };
         let rate_width = measure(rate.clone(), 11., Face::Normal);
         let cal = l.caltext();
         let cal_x = w - 232. - measure(cal.clone(), 11., Face::Strong);
@@ -607,10 +615,16 @@ impl Ui {
             .clamp(202., 390.)
             .min(cal_x - 61. - cw - rate_width - 89.);
         f.btn(55., 42., dw, "device", &l.dev.name);
-        f.btn(61. + dw, 42., cw, "channel", &format!("Ch {}", l.ch + 1));
-        let rate_x = 67. + dw + cw;
-        f.text(rate_x, 47., 11., MUTED, &rate);
-        f.btn(rate_x + rate_width + 6., 42., 65., "refresh", "Refresh");
+        let mut refresh_x = 61. + dw;
+        if l.dev.supported() {
+            if !l.demo() {
+                f.btn(refresh_x, 42., cw, "channel", &format!("Ch {}", l.ch + 1));
+                refresh_x += cw + 6.;
+            }
+            f.text(refresh_x, 47., 11., MUTED, &rate);
+            refresh_x += rate_width + 6.;
+        }
+        f.btn(refresh_x, 42., 65., "refresh", "Refresh");
         f.strong(cal_x, 48., 11., ORANGE, &cal);
         f.btn(w - 226., 42., 84., "cal", "Calibrate");
         f.btn(
@@ -686,7 +700,7 @@ impl Ui {
             let mut detail = unit.to_owned();
             let warm = s.1 == "Leq" && m.window.len() < s.2 * 600;
             if warm {
-                detail += &format!("  ·  Filling {} / {} min", clock(m.window.len() / 10), s.2)
+                detail += &format!(" Filling {} / {} min", clock(m.window.len() / 10), s.2)
             }
             if s.dose() {
                 detail += if e.offset.is_none() {
@@ -806,13 +820,15 @@ impl Ui {
         let top = 78. + mh * rows;
         let height = (h - top - 24.) / if self.mode == 0 { 2. } else { 1. };
         let status = if l.demo() {
-            "Synthetic input   ·   125 Hz + 1 kHz    ·    250 Hz – 8 kHz sweep"
+            "Synthetic input 125 Hz + 1 kHz 250 Hz – 8 kHz sweep"
         } else if e.elapsed < e.gap_until {
-            "Input gap   ·   Measurements restarted"
+            "Input gap Measurements restarted"
         } else {
-            "Field"
+            ""
         };
-        f.strong(9., h - 20., 11., 0xb8b3ab, status);
+        if !status.is_empty() {
+            f.strong(9., h - 20., 11., 0xb8b3ab, status);
+        }
         f.strong(
             w - 77.,
             h - 20.,
@@ -826,7 +842,7 @@ impl Ui {
             ),
         );
         if e.clipped {
-            f.text(w - 199., h - 20., 12., RED, "Clip · Clear");
+            f.text(w - 199., h - 20., 12., RED, "Clip Clear");
             f.hit([w - 203., h - 23., 100., 22.], "clip")
         }
         if let Some(log) = &l.log {
@@ -843,7 +859,7 @@ impl Ui {
                     if count == log.columns {
                         "●   RECORDING".into()
                     } else {
-                        format!("●   REC   ·   {}-up", log.columns)
+                        format!("●   REC {}-up", log.columns)
                     }
                 } else {
                     format!("Alarm {:?}", log.alarm)

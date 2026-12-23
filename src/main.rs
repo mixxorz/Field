@@ -52,7 +52,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(960.), px(540.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Field   /   Sound level & spectrum".into()),
+                    title: Some("Field".into()),
                     ..Default::default()
                 }),
                 ..Default::default()

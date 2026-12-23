@@ -48,11 +48,15 @@ pub struct Live {
 }
 impl Live {
     pub fn new(prefs: Settings, demo: bool) -> Self {
-        let e = Engine::new(48000, prefs.slots(), Some(120.));
+        let e = Engine::new(48000, prefs.slots(), demo.then_some(120.));
         let mut s = Self {
             prefs,
             devices: vec![],
-            dev: Device::demo(),
+            dev: if demo {
+                Device::demo()
+            } else {
+                Device::unselected()
+            },
             ch: 0,
             e,
             raster: Raster::default(),
@@ -77,15 +81,15 @@ impl Live {
             rng: 21,
         };
         #[cfg(not(test))]
-        s.refresh();
+        s.scan_devices();
         s.reset();
         if demo {
-            s.start()
+            s.start().expect("developer input is available")
         }
         s
     }
     pub fn demo(&self) -> bool {
-        self.dev.index < 0
+        self.dev.index == -1
     }
     pub fn locked(&self) -> bool {
         self.pending.is_some() || self.log.is_some()
@@ -95,27 +99,35 @@ impl Live {
     }
     pub fn caltext(&self) -> String {
         if self.demo() {
-            "SIMULATED  ·  +120 dB".into()
+            "Simulated +120 dB".into()
         } else if let Some(v) = self.e.offset {
             format!(
-                "{}  ·  +{v:.2} dB",
+                "Calibrated {v:+.2} dB{}",
                 if self.volatile(&self.dev) {
-                    "TEMPORARY"
+                    " (temporary)"
                 } else {
-                    "CALIBRATED"
+                    ""
                 }
             )
         } else {
-            "UNCALIBRATED  ·  dBFS".into()
+            "Uncalibrated".into()
         }
     }
     pub fn refresh(&mut self) {
         if self.running || self.locked() {
             return;
         }
+        self.selected = false;
+        self.dev = Device::unselected();
+        self.ch = 0;
+        self.e.offset = None;
+        self.profile = Value::Null;
+        self.reset();
+        self.scan_devices();
+    }
+    fn scan_devices(&mut self) {
         self.devices.clear();
         self.notices.clear();
-        self.selected = false;
         self.ready = [false, !cfg!(windows)];
         self.scans = [
             Some(audio::scan(false)),
@@ -152,7 +164,7 @@ impl Live {
     }
     pub fn choose(&mut self, d: Device, ch: Option<usize>) -> Result<()> {
         ensure!(
-            !self.locked() && d.supported(),
+            !self.locked() && d.index >= 0 && d.supported(),
             "Unavailable device or recording active"
         );
         self.stop();
@@ -179,9 +191,7 @@ impl Live {
         self.dev = d;
         let hash = identity(&self.dev, self.ch);
         let p = &mut self.prefs.data;
-        let offset = if self.dev.index < 0 {
-            Some(120.)
-        } else if volatile {
+        let offset = if volatile {
             None
         } else {
             p[key] = json!(self.ch);
@@ -249,7 +259,7 @@ impl Live {
     }
     pub fn calibrate(&mut self, i: usize, v: f64) -> Result<()> {
         ensure!(
-            !self.locked() && !self.demo(),
+            !self.locked() && self.dev.supported() && !self.demo(),
             "Choose a hardware input first"
         );
         self.poll()?;
@@ -283,9 +293,10 @@ impl Live {
         self.reset();
         self.prefs.save()
     }
-    pub fn start(&mut self) {
+    pub fn start(&mut self) -> Result<()> {
+        ensure!(self.dev.supported(), "Select an input first");
         if self.running {
-            return;
+            return Ok(());
         }
         self.selected = true;
         self.reset();
@@ -299,6 +310,7 @@ impl Live {
         if !self.demo() {
             self.driver = Some(Input::open(self.dev.clone(), self.ch))
         }
+        Ok(())
     }
     pub fn stop(&mut self) {
         self.running = false;
@@ -318,7 +330,7 @@ impl Live {
             "Finish the previous capture first"
         );
         if !self.running {
-            self.start()
+            self.start()?
         }
         if !self.demo() && self.arrived.is_none() {
             self.pending = Some(self.prefs.visible_meters());
@@ -351,7 +363,7 @@ impl Live {
                 };
             self.e.gap(missed);
             if let Some(log) = &mut self.log {
-                log.event(t - 0.001, "GAP · Input discontinuity")?
+                log.event(t - 0.001, "GAP Input discontinuity")?
             }
         }
         if p.seq <= self.expected {
@@ -373,7 +385,7 @@ impl Live {
         if self.e.packet(x)? && t >= self.record_start {
             if let Some(log) = &mut self.log {
                 if self.e.recovered {
-                    log.event(t - 0.001, "GAP · Overload recovery")?
+                    log.event(t - 0.001, "GAP Overload recovery")?
                 }
                 log.add(t, &self.e)?
             }
@@ -414,10 +426,7 @@ impl Live {
                                 .iter()
                                 .find(|d| d.supported() && saved.is_empty() && !self.scanning())
                         });
-                    if let Some(d) = pick
-                        .cloned()
-                        .or_else(|| (!self.scanning()).then(Device::demo))
-                    {
+                    if let Some(d) = pick.cloned() {
                         if let Err(e) = self.choose(d, None) {
                             self.error = e.to_string()
                         }
@@ -429,7 +438,7 @@ impl Live {
         let seq = self.e.history.seq;
         if let Err(err) = self.poll() {
             if let Some(log) = &mut self.log {
-                let _ = log.event(now(), &format!("GAP · {err}"));
+                let _ = log.event(now(), &format!("GAP {err}"));
             }
             self.stop();
             self.error = format!("{err:#}");
@@ -454,7 +463,7 @@ impl Live {
                 if let Some(log) = &mut self.log {
                     log.event(
                         self.origin + self.expected as f64 * 0.02,
-                        "GAP · Demo interrupted",
+                        "GAP Demo interrupted",
                     )?
                 }
             }
@@ -505,6 +514,47 @@ pub fn synthetic(start: usize, rng: &mut u64) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn normal_launch_never_restores_or_falls_back_to_synthetic_input() {
+        let mic = Device {
+            name: "Core Audio / Mic".into(),
+            index: 0,
+            rate: 48000,
+            channels: 2,
+            asio: false,
+        };
+        for (saved, present, expected) in [
+            ("Demo signal \u{b7} synthetic", true, false),
+            ("Demo signal synthetic", false, false),
+            ("Missing", true, false),
+            ("", false, false),
+            ("", true, true),
+            ("Core Audio / Mic", true, true),
+        ] {
+            let mut l = Live::new(Settings::new(json!({"device":saved})), false);
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            tx.send(Ok(if present { vec![mic.clone()] } else { vec![] }))
+                .unwrap();
+            l.scans[0] = Some(rx);
+            l.tick();
+            assert_eq!(l.dev.supported(), expected);
+            assert!(!l.demo() && !l.running && l.driver.is_none());
+            assert_eq!(l.caltext(), "Uncalibrated");
+            assert!(l.choose(Device::demo(), None).is_err());
+            if !expected {
+                assert!(l.start().is_err() && l.record().is_err() && l.calibrate(3, 120.).is_err());
+                assert!(!l.running && !l.locked());
+            }
+        }
+        let mut dev = Live::new(Settings::new(json!({})), true);
+        assert!(dev.demo() && dev.running);
+        assert_eq!(dev.caltext(), "Simulated +120 dB");
+        dev.choose(mic, Some(1)).unwrap();
+        assert!(!dev.demo() && !dev.running);
+        assert_eq!(dev.e.offset, None);
+        dev.calibrate(3, 117.25).unwrap();
+        assert_eq!(dev.caltext(), "Calibrated +117.25 dB");
+    }
     #[test]
     fn real_session_gap_and_clip_keep_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -563,7 +613,7 @@ mod tests {
         assert_eq!(r.all.iter().filter(|r| r.5.starts_with("GAP")).count(), 2);
         assert!(r.all.iter().any(|r| r.3));
         assert!(r.all.windows(2).all(|v| v[1].0 >= v[0].0));
-        l.choose(Device::demo(), None).unwrap();
+        l.choose(d, None).unwrap();
         assert_eq!(l.e.elapsed, 0);
         assert!(l.e.history.rows.is_empty());
     }

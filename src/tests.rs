@@ -102,6 +102,8 @@ fn recording_compatibility() {
     fs::write(&old, include_bytes!("../fixtures/session.field")).unwrap();
     let r = Report::read(&old).unwrap();
     assert_eq!(r.title(), "Sound check");
+    assert_eq!(r.series[0].name, "A Slow (dB SPL)");
+    assert!(r.notes.iter().all(|s| !s.contains('\u{b7}')));
     assert_eq!(r.series.len(), 3);
     assert!(r.series[0].summary.contains("Max 100.0"));
     assert!(r.notes.iter().any(|v| v.contains("GAP")));
@@ -431,6 +433,8 @@ fn report_range_uses_utc_and_selectable_event_pages() {
     let mut r = Report::read("fixtures/midnight.field".as_ref()).unwrap();
     r.select(1., 30.).unwrap();
     assert_eq!(r.title(), "Sound check");
+    assert_eq!(r.series[0].name, "A Slow (dB SPL)");
+    assert!(r.notes.iter().all(|s| !s.contains('\u{b7}')));
     assert_eq!(r.notes.len(), 30);
     assert_eq!(r.range, 10..301);
     let pdf = dir.path().join("Selected.pdf");

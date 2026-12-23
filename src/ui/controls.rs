@@ -139,7 +139,7 @@ impl Ui {
                 .devices
                 .iter()
                 .position(|d| d.index == self.l.dev.index && d.asio == self.l.dev.asio)
-                .unwrap_or(self.l.devices.len()),
+                .unwrap_or(0),
             "layout" => self.l.prefs.idx("meterLayout"),
             "band" | "avg" => p.idx(name),
             "ppo" => p.idx("specPPO"),
@@ -183,7 +183,7 @@ impl Ui {
                     .iter()
                     .map(|d| {
                         format!(
-                            "{}{}    ·   {} ch   ·   {} Hz{}",
+                            "{}{} {} ch {} Hz{}",
                             d.name,
                             if self.l.volatile(d) {
                                 format!(" #{}", d.index)
@@ -204,10 +204,11 @@ impl Ui {
                         )
                     })
                     .collect::<Vec<_>>();
-                ds.push(Device::demo().name);
                 ds.extend(self.l.notices.clone());
                 if self.l.scanning() {
                     ds.push("Scanning devices…".into())
+                } else if ds.is_empty() {
+                    ds.push("No inputs available".into())
                 }
                 ds
             }
@@ -244,9 +245,7 @@ impl Ui {
         if self.panel == "menu" && self.l.locked() && MENU[i] == "alarm" {
             return false;
         }
-        self.panel != "device"
-            || i == self.l.devices.len()
-            || self.l.devices.get(i).is_some_and(Device::supported)
+        self.panel != "device" || self.l.devices.get(i).is_some_and(Device::supported)
     }
     pub(super) fn max_scroll(&self) -> usize {
         match self.trigger() {
@@ -769,8 +768,8 @@ impl Ui {
             let l = &mut self.l;
             match self.panel.as_str() {
                 "device" => {
-                    ensure!(i <= l.devices.len(), "Input unavailable");
-                    l.choose(l.devices.get(i).cloned().unwrap_or_else(Device::demo), None)?
+                    let device = l.devices.get(i).context("Input unavailable")?.clone();
+                    l.choose(device, None)?
                 }
                 "channel" => l.choose(l.dev.clone(), Some(i))?,
                 "band" => {
@@ -797,7 +796,7 @@ impl Ui {
                 if self.l.running {
                     self.l.stop()
                 } else {
-                    self.l.start()
+                    self.l.start()?
                 }
             }
             "record" => {
@@ -910,7 +909,10 @@ impl Ui {
             }
             "field" => self.picker(id.into(), cx),
             "cal" => {
-                ensure!(!self.l.demo(), "Select a hardware input to calibrate");
+                ensure!(
+                    self.l.dev.supported() && !self.l.demo(),
+                    "Select a hardware input to calibrate"
+                );
                 self.show(id)
             }
             "updates" => {
@@ -1076,7 +1078,7 @@ impl Ui {
                 bottom + 4.,
                 11.,
                 MUTED,
-                &format!("Field   {}    ·    GPL-3.0-or-later", crate::VERSION),
+                &format!("Field   {} GPL-3.0-or-later", crate::VERSION),
             );
         } else if choices.len() > PAGE {
             f.btn(x + 2., bottom, 24., "back", "↑");
@@ -1113,7 +1115,7 @@ impl Ui {
             f.rect([x, y, w, 31.], SUB);
             let live = self.l.log.as_ref().is_some_and(|log| log.path == r.path);
             let title = if self.follow {
-                "Live history   ·   Change range to pause"
+                "Live history Change range to pause"
             } else if live {
                 "History snapshot"
             } else {
@@ -1313,7 +1315,7 @@ impl Ui {
                 let v = &self.fields;
                 option(f, 0, "Response", "response", &v[0]);
                 if dose {
-                    label(f, 1, "Exposure   ·   A Slow only   ·   estimate")
+                    label(f, 1, "Exposure A Slow only estimate")
                 } else {
                     option(f, 1, "Weighting", "weight", &v[1]);
                     if leq {
@@ -1371,7 +1373,7 @@ impl Ui {
                 )
             }
             "alarm" => {
-                input(f, 0, "Shared limit   ·   dB SPL", 0);
+                input(f, 0, "Shared limit dB SPL", 0);
                 label(f, 1, "Calibrated recordings only. Set 0 to disable.")
             }
             "note" | "finish" => {

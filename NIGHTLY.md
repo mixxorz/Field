@@ -5,7 +5,7 @@ Open [Releases](https://github.com/mixxorz/Field/releases) and choose the newest
 * **Field-windows** — open Field-x64.msi on Windows x64. It installs for the current user in %LOCALAPPDATA%\Programs\Field and adds Field to Start. On the “Field is installed” screen, optionally check **Create a desktop shortcut** before clicking Finish. The box starts unchecked. Open Start and search for Field. Silent installs and passive updates do not add a desktop shortcut. Upgrading keeps an existing shortcut. The installer does not start the app automatically. Older builds may close after “Configuring” without showing a completion screen. Exit Field before upgrading with a newer MSI. Remove through Installed apps.
 * **Field-universal** — extract Field-universal.zip in Finder and move Field.app into Applications on macOS 14 or later. This single app runs natively on Intel and Apple silicon.
 
-These are test builds. Windows has no Authenticode signature. The Mac app is ad hoc signed without Developer ID or notarization. OS security checks may block launch. Grant microphone access only for measurement. Use --demo for synthetic input.
+These are test builds. Windows has no Authenticode signature. The Mac app is ad hoc signed without Developer ID or notarization. OS security checks may block launch. Grant microphone access only for measurement.
 
 ## Updates
 

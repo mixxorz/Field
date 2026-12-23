@@ -166,6 +166,14 @@ fn safe(s: &str) -> String {
         s.into()
     }
 }
+// Normalize separators in older Field-generated captions at display time.
+// Keep the stored metadata and user-entered notes intact.
+pub fn caption(text: &str) -> String {
+    text.split('\u{b7}')
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 impl Report {
     pub fn read(path: &Path) -> Result<Self> {
         let mut f = BufReader::new(File::open(path)?);
@@ -205,7 +213,7 @@ impl Report {
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
-            .join("  ·  ");
+            .join(" ");
         if s.is_empty() {
             "Session report".into()
         } else {
@@ -223,7 +231,12 @@ impl Report {
         let mut prev = vec![];
         for (t, v, _, over, alarm, note) in rows {
             if !note.is_empty() {
-                self.notes.push(format!("{}   {}", stamp(*t), note));
+                let display = if note.starts_with("GAP ") {
+                    caption(note)
+                } else {
+                    note.clone()
+                };
+                self.notes.push(format!("{}   {}", stamp(*t), display));
                 if note.starts_with("GAP") {
                     prev.clear()
                 }
@@ -256,7 +269,7 @@ impl Report {
         self.series.clear();
         for (k, label) in self.meta["labels"].as_array().unwrap().iter().enumerate() {
             let mut s = Series {
-                name: format!("{} ({})", val(label), val(&self.meta["units"][k])),
+                name: format!("{} ({})", caption(&val(label)), val(&self.meta["units"][k])),
                 summary: "No valid samples".into(),
                 low: 0.,
                 high: 1.,
