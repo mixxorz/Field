@@ -79,9 +79,21 @@ const views = [
       <div class="grid gap-7 py-8 md:grid-cols-[1.55fr_1fr] md:gap-16">
         <section class="space-y-3 text-base leading-relaxed text-[#cdd0d6]">
           <h2 class="text-white">About Field</h2>
-          <p>Field measures one audio input at a time. Choose a device and channel, then calibrate your microphone for sound pressure levels. You can also try the built-in demo signal shown above.</p>
-          <p>Compare up to six meters with independent weighting and response times. View the real-time analyzer and spectrogram together, or expand either plot.</p>
-          <p>Record level readings without saving audio. Add notes and export a PDF report, a PNG chart or CSV data.</p>
+          <p>Field is a lightweight, open-source sound monitoring app designed for live sound engineers and front-of-house applications.</p>
+          <p>Monitor sound pressure levels, visualize frequency content in real time, and track SPL throughout an event.</p>
+          <h3 class="pt-1 font-semibold text-white">Features</h3>
+          <ul class="list-disc space-y-1 pl-5 marker:text-accent">
+            <li>Up to six independently configurable SPL meters</li>
+            <li>A, C, and Z frequency weighting</li>
+            <li>Fast and Slow time weighting</li>
+            <li>LAeq measurement</li>
+            <li>Microphone SPL calibration</li>
+            <li>Real-time analyzer (RTA)</li>
+            <li>Live spectrogram</li>
+            <li>SPL logging with historical charts</li>
+          </ul>
+          <p>Field brings essential sound monitoring tools together in a simple, focused interface.</p>
+          <p class="text-sm leading-relaxed text-muted">Field is for evaluation. It is not a certified sound level meter.</p>
         </section>
         <section>
           <h2>Requirements</h2>
@@ -94,7 +106,6 @@ const views = [
         </section>
       </div>
       <footer class="flex flex-wrap justify-between gap-4 border-t border-line py-6 text-sm text-muted">
-        <p>Field is for evaluation. It is not a certified sound level meter.</p>
         <nav class="flex gap-6" aria-label="Project">
           <a href={repo}>Source on GitHub</a>
           <a href={repo + '/blob/main/LICENSE'}>GPL-3.0-or-later</a>
