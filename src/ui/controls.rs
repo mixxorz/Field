@@ -806,7 +806,7 @@ impl Ui {
                 }
             }
             "end" => {
-                self.l.stop();
+                self.l.end_recording();
                 self.show("finish")
             }
             "reset" => self.l.reset(),
