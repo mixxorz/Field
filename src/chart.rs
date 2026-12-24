@@ -21,19 +21,14 @@ pub fn chart(g: &mut impl Draw, r: &Report, w: f32, h: f32, idx: Option<usize>) 
     let end = rows.last().unwrap().0;
     let span = (end - start).max(0.1);
     let m = &r.meta;
-    let field = |key: &str| m[key].as_str().unwrap_or_default();
+    let field = |key: &str| crate::report::caption(m[key].as_str().unwrap_or_default());
     g.text(18., 10., 17., COLORS[0], &r.title());
     g.text(
         18.,
         36.,
         13.,
         WHITE,
-        &format!(
-            "{}   ·   {}   ·   {}",
-            field("device"),
-            field("cal"),
-            field("version")
-        ),
+        &format!("{} {} {}", field("device"), field("cal"), field("version")),
     );
     g.text(
         18.,
@@ -42,7 +37,21 @@ pub fn chart(g: &mut impl Draw, r: &Report, w: f32, h: f32, idx: Option<usize>) 
         WHITE,
         &format!("{}   —   {}     UTC", stamp(start), stamp(end)),
     );
-    g.text(18.,78.,12.,WHITE,&format!("Gaps {}    Overloads excluded {}    Alarm {}    ·    Gray = filling   Red = alarm/overload",rows.iter().filter(|v|v.5.starts_with("GAP")).count(),rows.iter().filter(|v|v.3).count(),m["limit"].as_f64().map(|x|format!("{x} dB SPL")).unwrap_or("off".into())));
+    g.text(
+        18.,
+        78.,
+        12.,
+        WHITE,
+        &format!(
+            "Gaps {}    Overloads excluded {}    Alarm {} Gray = filling   Red = alarm/overload",
+            rows.iter().filter(|v| v.5.starts_with("GAP")).count(),
+            rows.iter().filter(|v| v.3).count(),
+            m["limit"]
+                .as_f64()
+                .map(|x| format!("{x} dB SPL"))
+                .unwrap_or("off".into())
+        ),
+    );
     let dh = (h - 127.)
         / if idx.is_some() {
             1.
@@ -162,7 +171,7 @@ fn draw_page(g: &mut impl Draw, r: &Report, i: usize) {
     if i <= r.series.len() {
         chart(g, r, 1200., 800., i.checked_sub(1))
     } else {
-        g.text(20., 10., 16., WHITE, "FIELD    ·    EVENTS    ·    UTC");
+        g.text(20., 10., 16., WHITE, "FIELD EVENTS UTC");
         for (j, s) in r
             .notes
             .iter()

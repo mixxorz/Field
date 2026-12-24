@@ -597,8 +597,16 @@ impl Ui {
         let measure =
             |s: String, sz, face| f32::from(shape(window, s, sz, face, WHITE).width()).ceil();
         let device_width = measure(l.dev.name.clone(), 12., Face::Normal) + 32.;
-        let cw = measure(format!("Ch {}", l.dev.channels), 12., Face::Normal) + 34.;
-        let rate = format!("{} kHz", e.rate as f32 / 1000.);
+        let cw = if l.dev.channels > 0 {
+            measure(format!("Ch {}", l.dev.channels), 12., Face::Normal) + 34.
+        } else {
+            0.
+        };
+        let rate = if l.dev.supported() {
+            format!("{} kHz", e.rate as f32 / 1000.)
+        } else {
+            String::new()
+        };
         let rate_width = measure(rate.clone(), 11., Face::Normal);
         let cal = l.caltext();
         let cal_x = w - 232. - measure(cal.clone(), 11., Face::Strong);
@@ -607,10 +615,16 @@ impl Ui {
             .clamp(202., 390.)
             .min(cal_x - 61. - cw - rate_width - 89.);
         f.btn(55., 42., dw, "device", &l.dev.name);
-        f.btn(61. + dw, 42., cw, "channel", &format!("Ch {}", l.ch + 1));
-        let rate_x = 67. + dw + cw;
-        f.text(rate_x, 47., 11., MUTED, &rate);
-        f.btn(rate_x + rate_width + 6., 42., 65., "refresh", "Refresh");
+        let mut refresh_x = 61. + dw;
+        if l.dev.supported() {
+            if !l.demo() {
+                f.btn(refresh_x, 42., cw, "channel", &format!("Ch {}", l.ch + 1));
+                refresh_x += cw + 6.;
+            }
+            f.text(refresh_x, 47., 11., MUTED, &rate);
+            refresh_x += rate_width + 6.;
+        }
+        f.btn(refresh_x, 42., 65., "refresh", "Refresh");
         f.strong(cal_x, 48., 11., ORANGE, &cal);
         f.btn(w - 226., 42., 84., "cal", "Calibrate");
         f.btn(
@@ -686,7 +700,7 @@ impl Ui {
             let mut detail = unit.to_owned();
             let warm = s.1 == "Leq" && m.window.len() < s.2 * 600;
             if warm {
-                detail += &format!("  ·  Filling {} / {} min", clock(m.window.len() / 10), s.2)
+                detail += &format!(" Filling {} / {} min", clock(m.window.len() / 10), s.2)
             }
             if s.dose() {
                 detail += if e.offset.is_none() {
@@ -806,13 +820,15 @@ impl Ui {
         let top = 78. + mh * rows;
         let height = (h - top - 24.) / if self.mode == 0 { 2. } else { 1. };
         let status = if l.demo() {
-            "Synthetic input   ·   125 Hz + 1 kHz    ·    250 Hz – 8 kHz sweep"
+            "Synthetic input 125 Hz + 1 kHz 250 Hz – 8 kHz sweep"
         } else if e.elapsed < e.gap_until {
-            "Input gap   ·   Measurements restarted"
+            "Input gap Measurements restarted"
         } else {
-            "Field"
+            ""
         };
-        f.strong(9., h - 20., 11., 0xb8b3ab, status);
+        if !status.is_empty() {
+            f.strong(9., h - 20., 11., 0xb8b3ab, status);
+        }
         f.strong(
             w - 77.,
             h - 20.,
@@ -826,7 +842,7 @@ impl Ui {
             ),
         );
         if e.clipped {
-            f.text(w - 199., h - 20., 12., RED, "Clip · Clear");
+            f.text(w - 199., h - 20., 12., RED, "Clip Clear");
             f.hit([w - 203., h - 23., 100., 22.], "clip")
         }
         if let Some(log) = &l.log {
@@ -843,7 +859,7 @@ impl Ui {
                     if count == log.columns {
                         "●   RECORDING".into()
                     } else {
-                        format!("●   REC   ·   {}-up", log.columns)
+                        format!("●   REC {}-up", log.columns)
                     }
                 } else {
                     format!("Alarm {:?}", log.alarm)
@@ -851,7 +867,7 @@ impl Ui {
             )
         }
         if self.mode < 2 {
-            self.rta(f, w, top, height)
+            self.rta(f, w, top, height, dpr)
         }
         if self.mode == 0 || self.mode == 2 {
             self.spec(
@@ -1037,8 +1053,25 @@ fn badge(f: &mut Frame, r: Rect, unit: &str, read: String) {
         f.center(x + w - b / 2. - 6., y + 8., 12., WHITE, &read)
     }
 }
+// GPUI rounds the two edges of a quad independently. Snap the origin and
+// thickness separately so a moving peak always covers the same pixel rows.
+fn peak_cap([x, y, w, h]: Rect, a: f32, z: f32, level: f32, dpr: f32) -> Rect {
+    let thickness = (1.6 * dpr).round().max(1.);
+    let top = (y * dpr).ceil();
+    let bottom = ((y + h) * dpr).floor();
+    let row = (level * dpr)
+        .round()
+        .clamp(top, (bottom - thickness).max(top));
+    let left = (a.max(x) * dpr).round();
+    let right = (z * dpr)
+        .round()
+        .max(left + 1.)
+        .min(((x + w) * dpr).round());
+    [left / dpr, row / dpr, (right - left) / dpr, thickness / dpr]
+}
+
 impl Ui {
-    fn rta(&self, f: &mut Frame, w: f32, t: f32, height: f32) {
+    fn rta(&self, f: &mut Frame, w: f32, t: f32, height: f32, dpr: f32) {
         let e = &self.l.e;
         let r = &e.rta;
         let p = &self.l.prefs;
@@ -1101,16 +1134,20 @@ impl Ui {
             );
         }
         let px = |i: usize| x + b * scale(r.centers[i], top, axis);
-        let mut read = String::new();
-        let mut nearest = f32::MAX;
-        for (i, &v) in r.avg.iter().enumerate() {
-            let j = py(db(v) + offset);
+        let band_edges = |i: usize| {
             let a = if i == 0 { x } else { (px(i - 1) + px(i)) / 2. };
             let z = if i + 1 == r.avg.len() {
                 x + b
             } else {
                 (px(i + 1) + px(i)) / 2.
             };
+            (a, z)
+        };
+        let mut read = String::new();
+        let mut nearest = f32::MAX;
+        for (i, &v) in r.avg.iter().enumerate() {
+            let j = py(db(v) + offset);
+            let (a, z) = band_edges(i);
             if opts["Style"] == "Bars" {
                 f.rect([a, j, (z - a - 1.).max(1.), y + h - j], ORANGE)
             } else if i > 0 {
@@ -1120,16 +1157,18 @@ impl Ui {
                     ORANGE,
                 )
             }
-            if let Some(&peak) = r.peaks.get(i) {
-                let v = db(peak) + offset;
-                if v >= lo && v <= hi {
-                    f.rect([a, py(v), (z - a).max(1.), 1.6], 0x95dbef)
-                }
-            }
             let d = (px(i) - self.ptr.0).abs();
             if inside(rect, self.ptr) && d < nearest {
                 nearest = d;
                 read = format!("{:.1} Hz   {:.1} {unit}", r.centers[i], db(v) + offset)
+            }
+        }
+        // Paint after the entire trace so the next line segment cannot cover a cap.
+        for (i, &peak) in r.peaks.iter().enumerate() {
+            let v = db(peak) + offset;
+            if v >= lo && v <= hi {
+                let (a, z) = band_edges(i);
+                f.rect(peak_cap(rect, a, z, py(v), dpr), 0x95dbef)
             }
         }
         if inside(rect, self.ptr) {
@@ -1277,6 +1316,21 @@ impl Ui {
 #[cfg(test)]
 mod fill_tests {
     use super::{BG, Frame, PANEL, Paint};
+    #[test]
+    fn moving_peak_caps_keep_their_device_pixel_height() {
+        let plot = [62., 240.5, 869., 96.5];
+        for (scale, expected) in [(1., 2.), (1.25, 2.), (1.5, 2.), (2., 3.)] {
+            for step in 0..=1930 {
+                let level = plot[1] + step as f32 / 20.;
+                let [x, y, w, h] = super::peak_cap(plot, 80.3, 84.8, level, scale);
+                for edge in [x, x + w, y, y + h] {
+                    assert!((edge * scale - (edge * scale).round()).abs() < 0.001);
+                }
+                assert_eq!(((y + h) * scale).round() - (y * scale).round(), expected);
+                assert!(y >= plot[1] && y + h <= plot[1] + plot[3]);
+            }
+        }
+    }
     #[test]
     fn covered_background_preserves_gutters_and_plot_backing() {
         let mut frame = Frame::default();

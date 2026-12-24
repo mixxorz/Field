@@ -8,8 +8,10 @@
     <!-- Only the Finish button may create a desktop shortcut. Preserve it on major upgrades. -->
     <Binary Id="DesktopActions" SourceFile=".build-tools\desktop.dll" />
     <CustomAction Id="AddDesktopLink" BinaryRef="DesktopActions" DllEntry="AddDesktopLink" />
+    <CustomAction Id="RefreshDesktopLink" BinaryRef="DesktopActions" DllEntry="RefreshDesktopLink" Return="ignore" />
     <CustomAction Id="RemoveDesktopLink" BinaryRef="DesktopActions" DllEntry="RemoveDesktopLink" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="RefreshDesktopLink" After="InstallFinalize" Condition="WIX_UPGRADE_DETECTED AND NOT REMOVE" />
       <Custom Action="RemoveDesktopLink" Before="RemoveRegistryValues" Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
     <UI>
