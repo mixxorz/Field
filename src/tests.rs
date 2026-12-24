@@ -568,3 +568,58 @@ fn layout_keeps_stream_windows_and_recording_columns() {
         assert_eq!(row.4, [1, 2, 3]);
     }
 }
+
+#[test]
+fn end_recording_keeps_measurement_live_through_save_and_dismiss() {
+    use crate::live::Live;
+    let dir = tempfile::tempdir().unwrap();
+    let mut live = Live::new(Settings::from_dir(dir.path()).unwrap(), true);
+    live.e.rta.hold(1.);
+    let mut seq = 0;
+    let mut feed = |l: &mut Live| {
+        for _ in 0..50 {
+            seq += 1;
+            l.ingest(Packet {
+                seq,
+                bad: false,
+                origin: 100.,
+                samples: (0..960)
+                    .map(|i| 0.1 * (TAU * i as f64 / 48.).sin() as f32)
+                    .collect(),
+            })
+            .unwrap();
+        }
+    };
+    for save in [false, true] {
+        // Redirect the log to the test directory, never the user's Documents.
+        live.log = Some(Log::begin(dir.path(), json!({}), &live.e, 3).unwrap());
+        feed(&mut live);
+        let elapsed = live.e.elapsed;
+        let history = live.e.history.seq;
+        let peaks = live.e.rta.peaks.clone();
+        let leq = live.e.meters[1].window.len();
+        assert!(history > 0 && !peaks.is_empty());
+        live.end_recording();
+        assert!(live.running && !live.locked());
+        assert_eq!(live.e.rta.peaks, peaks);
+        assert_eq!(live.e.offset, Some(120.));
+        assert!(live.record().is_err()); // Metadata prompt still open.
+        feed(&mut live);
+        let path = live.finished.take().unwrap();
+        if save {
+            finalize(&path, &path, &["Set one".into(), "".into(), "".into()]).unwrap();
+        }
+        let report = Report::read(&path).unwrap();
+        assert_eq!(report.all.len(), 10);
+        assert_eq!(
+            report.meta["event"].as_str().unwrap_or(""),
+            if save { "Set one" } else { "" }
+        );
+        assert_eq!(live.e.elapsed, elapsed + 48000);
+        assert_eq!(live.e.history.seq, history + 25);
+        assert_eq!(live.e.meters[1].window.len(), leq + 10);
+        assert!(live.running);
+    }
+    live.stop();
+    assert!(!live.running && live.e.rta.peaks.is_empty());
+}

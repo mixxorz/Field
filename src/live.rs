@@ -315,8 +315,11 @@ impl Live {
     pub fn stop(&mut self) {
         self.running = false;
         self.e.rta.peaks.clear();
-        self.pending = None;
         self.driver = None;
+        self.end_recording();
+    }
+    pub fn end_recording(&mut self) {
+        self.pending = None;
         if let Some(log) = self.log.take() {
             self.finished = Some(log.path.clone());
             if let Err(e) = log.finish() {
