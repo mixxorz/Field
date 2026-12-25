@@ -132,11 +132,12 @@ jobs:
           xcrun assetutil --info "$app/Resources/Assets.car" > "$RUNNER_TEMP/catalog.json"
           grep -i Field "$RUNNER_TEMP/catalog.json"
           cmp out/Field-source.zip out/Field.app/Contents/Resources/compliance/Field-source.zip
-          for file in LICENSE NOTICE.md legal/*; do
+          for file in LICENSE THIRD_PARTY_NOTICES.md legal/*; do
             cmp "$file" "out/Field.app/Contents/Resources/compliance/$file"
           done
           uname -m
           du -sk out/Field.app out/Field-universal.zip
+          test -s "$app/Resources/compliance/third-party/crates.txt"
           cmp fonts/OFL.txt "$app/Resources/compliance/OFL.txt"
       # PR-only visual reference. Verify the frozen public Qt package before
       # opening it in demo mode. Never include it in a build or release.

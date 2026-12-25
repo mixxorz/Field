@@ -84,7 +84,7 @@ jobs:
             fi
             echo 'Unsigned Windows x64 MSI and ad hoc signed Universal 2 Mac app. Keep sessions outside the installation. No signing key for in-app installation.'
             echo 'Manual installation only. Windows x64 users should open Field-x64.msi. On Intel or Apple silicon Macs running macOS 14+, extract Field-universal.zip.'
-            echo "Field-source.zip includes complete Field and Open Sound Meter derivative source under GPLv3 or later. Field-Rust-source.zip contains locked Rust dependency sources. [Licenses and replacement instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/legal/README.md)."
+            echo "Field-source.zip contains Field and its native audio build inputs. Field-Rust-source.zip contains the locked Rust dependencies. [Build instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/BUILDING.md) · [Third-party notices](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/THIRD_PARTY_NOTICES.md)"
             if [[ -n "$PREVIOUS" ]]; then
               git log --format='- %s (%h)' "$PREVIOUS..$GITHUB_SHA"
             fi

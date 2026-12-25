@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Adapted December 2026 from Open Sound Meter's weighting.h and weighting.cpp,
-// Copyright (C) 2022 Pavel Smokotnin. See PROVENANCE.md for the pinned sources.
+// Copyright (C) 2022 Pavel Smokotnin. See THIRD_PARTY_NOTICES.md for the pinned sources.
 use std::f64::consts::{E, TAU};
 
 /// Unnormalized [b0,b1,b2,a0,a1,a2] sections in Field's existing cascade
