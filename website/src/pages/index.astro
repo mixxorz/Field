@@ -5,9 +5,9 @@ const repo = 'https://github.com/mixxorz/Field';
 const description = 'Sound level meters, a real-time spectrum analyzer and a spectrogram for macOS and Windows.';
 const views = [
   ['meters-six', 'Sound level meters', 'Six simultaneous readings with A, C and Z weighting'],
-  ['spectrogram', 'Spectrogram', 'A descending frequency sweep and a steady tone over four seconds'],
+  ['spectrogram', 'Spectrogram', 'Six seconds of frequency history at 48 points per octave'],
   ['rta', 'Real-time analyzer', 'Orange bars showing energy in 1/24-octave bands'],
-  ['report', 'Session report', 'A recorded session with two level charts, UTC timestamps and notes'],
+  ['split-six', 'Split view with six meters', 'Six readings above the analyzer and spectrogram'],
 ];
 ---
 <!doctype html>
@@ -56,20 +56,20 @@ const views = [
         <div id="shots" class="gallery">
           <figure class="w-full shrink-0 snap-start min-[900px]:w-[calc(50%_-_0.5rem)]">
             <a href={base + 'field-demo.mp4'} aria-label="Enlarge split view demo" class="block">
-              <video id="demo" width="1016" height="634" muted playsinline loop preload="none"
+              <video id="demo" width="1280" height="800" muted playsinline loop preload="none"
                 class="w-full rounded-xl border border-[#393c42] hover:border-[#676b72]"
-                aria-label="Silent demo of three level meters, a real-time analyzer and a scrolling spectrogram during a frequency sweep"
+                aria-label="Silent demo of three level meters, a real-time analyzer and a scrolling spectrogram"
                 poster={base + 'poster.png'} src={base + 'field-demo.mp4'}></video>
             </a>
             <figcaption class="mt-2.5 flex items-baseline justify-between text-sm text-muted">
-              <span>Split view · Demo signal</span>
+              <span>Split view</span>
               <button hidden id="toggle" aria-controls="demo" class="px-2 pb-1 text-accent hover:underline">Play demo</button>
             </figcaption>
           </figure>
           {views.map(([file, name, alt]) => (
             <figure class="w-full shrink-0 snap-start min-[900px]:w-[calc(50%_-_0.5rem)]">
               <a href={base + file + '.png'} class="block" aria-label={'Enlarge ' + name}>
-                <img src={base + file + '.png'} width="1016" height="634" alt={alt} class="w-full rounded-xl border border-[#393c42] hover:border-[#676b72]" />
+                <img src={base + file + '.png'} width="1280" height="800" alt={alt} class="w-full rounded-xl border border-[#393c42] hover:border-[#676b72]" />
               </a>
               <figcaption class="mt-2.5 text-sm text-muted">{name}</figcaption>
             </figure>
@@ -116,7 +116,7 @@ const views = [
       <form method="dialog" class="flex items-center justify-between px-4 py-2">
         <strong id="caption"></strong><button class="p-2 text-accent">Close</button>
       </form>
-      <video hidden controls muted loop playsinline class="max-h-[80dvh]" aria-label="Field split view with a synthetic frequency sweep"></video>
+      <video hidden controls muted loop playsinline class="max-h-[80dvh]" aria-label="Field split view with live meters, analyzer and spectrogram"></video>
       <img class="max-h-[80dvh] object-contain" alt="" />
     </dialog>
     <script>

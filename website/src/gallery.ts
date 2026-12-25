@@ -76,7 +76,7 @@ demo.closest('a')!.onclick = event => {
   player.poster = demo.poster;
   player.src = demo.src;
   player.currentTime = demo.currentTime;
-  dialog.querySelector('#caption')!.textContent = 'Split view · Demo signal';
+  dialog.querySelector('#caption')!.textContent = demo.closest('figure')!.querySelector('figcaption span')!.textContent;
   dialog.showModal();
   syncDemo();
   if (autoplay) player.play().catch(() => {});

@@ -2,7 +2,7 @@ import { defineConfig } from 'astro/config';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  site: 'https://mixxorz.github.io',
+  site: 'https://mitchel.me',
   base: '/Field/',
   output: 'static',
   devToolbar: { enabled: false },
