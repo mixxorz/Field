@@ -21,8 +21,8 @@ impl Slot {
     pub fn label(&self) -> String {
         match self.1.as_str() {
             "Leq" => format!("L{}eq {} min", self.0, self.2),
-            "NIOSH" | "OSHA PEL" => format!("{} · A Slow", self.1),
-            _ => format!("{} · {}", self.0, self.1),
+            "NIOSH" | "OSHA PEL" => format!("{} A Slow", self.1),
+            _ => format!("{} {}", self.0, self.1),
         }
     }
     pub fn dose(&self) -> bool {

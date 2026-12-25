@@ -22,9 +22,20 @@ pub struct Device {
     pub asio: bool,
 }
 impl Device {
+    // A display placeholder while scanning or when the saved device is absent.
+    // The engine needs a valid rate, but zero channels makes this non-selectable.
+    pub fn unselected() -> Self {
+        Self {
+            name: "Select input…".into(),
+            index: -2,
+            rate: 48000,
+            channels: 0,
+            asio: false,
+        }
+    }
     pub fn demo() -> Self {
         Self {
-            name: "Demo signal · synthetic".into(),
+            name: "Demo signal synthetic".into(),
             index: -1,
             rate: 48000,
             channels: 1,

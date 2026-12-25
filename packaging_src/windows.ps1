@@ -102,10 +102,16 @@ $previous = ([version]$env:VERSION)
 $priorVersion = if ($previous.Build -gt 0) { "$($previous.Major).$($previous.Minor).$($previous.Build - 1)" } else { '0.1.0' }
 Build-Msi $priorVersion "$pwd\prior.msi"
 Build-Msi $env:VERSION $msi
-Run-Installer /i "$pwd\prior.msi" -Interactive
-if (Test-Path $desktop) {throw 'Unchecked shortcut installed'}
+function Assert-DesktopCopy {
+    if (!(Test-Path $desktop) -or (Get-FileHash $desktop).Hash -ne (Get-FileHash $link).Hash) {
+        throw 'Desktop shortcut differs from the current Start shortcut'
+    }
+}
+Run-Installer /i "$pwd\prior.msi" -Interactive -OptIn
+Assert-DesktopCopy
 Test-Launch
 Run-Installer /i $msi -Interactive -OptIn
+Assert-DesktopCopy
 $desktopItem = (New-Object -ComObject WScript.Shell).CreateShortcut($desktop)
 if (!(Test-Path $desktop) -or $desktopItem.TargetPath -ne "$path\Field.exe") {throw 'Desktop shortcut missing or incorrect'}
 Write-Host "Verified desktop shortcut to $($desktopItem.TargetPath)"
@@ -136,6 +142,27 @@ if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Silent install shortcut
 Run-Installer /i $msi -Passive
 if ((Test-Path $desktop) -or !(Test-Path $link)) {throw 'Passive upgrade shortcuts'}
 Run-Installer /x $msi
+# Refresh the existing registered file on a passive upgrade without Finish.
+Run-Installer /i "$pwd\prior.msi" -Interactive -OptIn
+Assert-DesktopCopy
+[IO.File]::AppendAllText($desktop, 'stale')
+Run-Installer /i $msi -Passive
+Assert-DesktopCopy
+Run-Installer /x $msi
+if (Test-Path $desktop) {throw 'Updated shortcut not removed'}
+# A user replacement at the same path must survive both upgrade and uninstall.
+Run-Installer /i "$pwd\prior.msi" -Interactive -OptIn
+Move-Item $desktop "$pwd\original.lnk"
+$other = (New-Object -ComObject WScript.Shell).CreateShortcut($desktop)
+$other.TargetPath = "$env:WINDIR\System32\notepad.exe"
+$other.Save()
+$hash = (Get-FileHash $desktop).Hash
+Run-Installer /i $msi -Interactive
+if ((Get-FileHash $desktop).Hash -ne $hash) {throw 'Replaced unrelated desktop shortcut'}
+Run-Installer /x $msi
+if ((Get-FileHash $desktop).Hash -ne $hash) {throw 'Removed unrelated desktop shortcut'}
+Remove-Item $desktop
+Write-Host 'Verified repeat opt-in, passive refresh, unrelated desktop shortcut and uninstall'
 if ($env:GITHUB_HEAD_REF -eq 'rust/gpui' -or $env:GITHUB_REF -eq 'refs/heads/rust/gpui') {
     $old = "$pwd\old-field.msi"
     Invoke-WebRequest -Uri 'https://github.com/mixxorz/Field/releases/download/nightly-2026-12-22/Field-x64.msi' -OutFile $old
