@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DSP derived in part from Open Sound Meter, Copyright (C) 2018, 2021–2023
-// Pavel Smokotnin. Field adaptations 2026. See PROVENANCE.md for source paths.
+// Pavel Smokotnin. Field adaptations 2026. See THIRD_PARTY_NOTICES.md for source paths.
 use anyhow::{Result, ensure};
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex64 as C};
 use serde::{Deserialize, Serialize};

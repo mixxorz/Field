@@ -122,9 +122,11 @@ $dll = "$path\FieldASIO.dll"
 if ((Get-FileHash $dll).Hash -ne (Get-FileHash 'build/libportaudio64bit-asio.dll').Hash) {throw 'ASIO DLL mismatch'}
 Write-Host 'Verified single Field shortcut target and isolated ASIO host discovery'
 if ((Get-FileHash "$path\compliance\Field-source.zip").Hash -ne (Get-FileHash 'out/Field-source.zip').Hash) {throw 'Source mismatch'}
-foreach ($file in 'LICENSE','NOTICE.md','legal/Steinberg.txt','legal/PortAudio.txt','legal/README.md','legal/Apache-2.0.txt','legal/MPL-2.0.txt','PROVENANCE.md') {
+$licenses = Get-ChildItem legal -Filter *.txt | ForEach-Object { "legal\$($_.Name)" }
+foreach ($file in (@('LICENSE','THIRD_PARTY_NOTICES.md') + $licenses)) {
     if ((Get-FileHash "$path\compliance\$file").Hash -ne (Get-FileHash $file).Hash) {throw "Notice mismatch: $file"}
 }
+if ((Get-FileHash "$path\compliance\third-party\crates.txt").Hash -ne (Get-FileHash out/notices/crates.txt).Hash) {throw 'Crate inventory mismatch'}
 if ((Get-FileHash "$path\compliance\OFL.txt").Hash -ne (Get-FileHash fonts/OFL.txt).Hash) {throw 'Font license mismatch'}
 if ((Get-FileHash "$path\portaudio.dll").Hash -ne (Get-FileHash dist/Field/portaudio.dll).Hash) {throw 'PortAudio DLL mismatch'}
 if (Get-ChildItem $path -Recurse -File -Include python*.dll,Qt*.dll,*.pyd) {throw 'Unexpected runtime'}

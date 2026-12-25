@@ -22,8 +22,7 @@ def compliance(path):
     path.mkdir(parents=True, exist_ok=True)
     for file in [
         "LICENSE",
-        "NOTICE.md",
-        "PROVENANCE.md",
+        "THIRD_PARTY_NOTICES.md",
         "out/Field-source.zip",
         "fonts/OFL.txt",
     ]:
