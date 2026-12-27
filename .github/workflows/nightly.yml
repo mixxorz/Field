@@ -4,6 +4,14 @@ on:
     - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
+      stable_tag:
+        description: 'Stable vN tag (requires main SHA and stable notes). Leave blank for prereleases.'
+        type: string
+        required: false
+      stable_notes:
+        description: 'Release notes for a stable release'
+        type: string
+        required: false
       test_release:
         description: 'Publish a separate test prerelease (requires publish_sha on main).'
         type: boolean
@@ -33,6 +41,7 @@ jobs:
       - id: meta
         env:
           PUBLISH_SHA: ${{ inputs.publish_sha }}
+          STABLE_TAG: ${{ inputs.stable_tag }}
           TEST_RELEASE: ${{ inputs.test_release }}
         run: python3 packaging_src/plan.py
   build:
@@ -61,10 +70,11 @@ jobs:
         with:
           pattern: Field-*
           path: packages
-      - name: Create dated prerelease only for a new revision
+      - name: Publish verified packages
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
+          STABLE_NOTES: ${{ inputs.stable_notes }}
           PREVIOUS: ${{ needs.plan.outputs.prev }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -76,6 +86,29 @@ jobs:
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             echo "Refusing to reuse $TAG"
             exit 1
+          fi
+          if [[ "$TAG" == v* ]]; then
+            # Only the pinned manual stable dispatch can produce vN (see plan.py).
+            test -n "$STABLE_NOTES"
+            test "$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" = "${TAG#v}.0.0"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false) | .assets[].name' > assets.txt
+            sed -nE 's/^Field-version-([0-9]+\.[0-9]+\.[0-9]+)\.txt$/\1/p' assets.txt | sort -V > versions.txt
+            if grep -Fxq "$VERSION" versions.txt || ! { cat versions.txt; echo "$VERSION"; } | sort -V -C; then
+              echo 'Stable build must be newer than published packages'
+              exit 1
+            fi
+            mkdir stable
+            cp packages/Field-universal/{Field-universal.zip,Field-source.zip,Field-version-"$VERSION".txt} \
+              packages/Field-windows/Field-x64.msi packages/Field-sources/Field-Rust-source.zip stable/
+            cmp packages/Field-sources/Field-source.zip stable/Field-source.zip
+            (cd stable && sha256sum Field-* > SHA256SUMS)
+            {
+              printf '%s\n\n' "$STABLE_NOTES"
+              echo "Build $VERSION · [Source](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA) · [Third-party notices](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/THIRD_PARTY_NOTICES.md)"
+            } > notes.md
+            gh release create "$TAG" --target "$GITHUB_SHA" --latest --title "Field $TAG" --notes-file notes.md stable/*
+            exit 0
           fi
           {
             echo "Field $VERSION built from $GITHUB_SHA"

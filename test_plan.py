@@ -46,3 +46,20 @@ class PlannerTests(unittest.TestCase):
                 plan(tags, DAY, SHA, event, ref, requested, True)
         with self.assertRaises(ValueError):
             plan(tags, DAY, SHA, "schedule", MAIN, "")
+
+    def test_stable_dispatch(self):
+        args = (DAY, SHA, "workflow_dispatch")
+        self.assertEqual(plan({PREVIOUS: SHA}, *args, MAIN, SHA, False, "v1"), ("v1", "", True))
+        for ref, pin, test, tag in [
+            (BRANCH, SHA, False, "v1"),
+            (MAIN, "", False, "v1"),
+            (MAIN, "b" * 40, False, "v1"),
+            (MAIN, SHA, True, "v1"),
+            (MAIN, SHA, False, "v1.0.0"),
+            (MAIN, SHA, False, "v0"),
+            (MAIN, SHA, False, "v01"),
+        ]:
+            with self.assertRaises(ValueError):
+                plan({}, *args, ref, pin, test, tag)
+        with self.assertRaises(ValueError):
+            plan({}, DAY, SHA, "schedule", MAIN, SHA, False, "v1")

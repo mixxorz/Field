@@ -1,6 +1,7 @@
 # Installing Field
 
-Download the latest dated nightly from [Releases](https://github.com/mixxorz/Field/releases).
+Download the [latest stable release](https://github.com/mixxorz/Field/releases/latest)
+or choose a dated nightly from [Releases](https://github.com/mixxorz/Field/releases).
 Quit Field before upgrading. Keep recordings outside the installation folder.
 
 - **macOS 14 or later** — Extract `Field-universal.zip` and move Field.app to Applications.

@@ -267,6 +267,12 @@ pub struct Updates {
     rx: Option<Receiver<Result<Event>>>,
     next: Instant,
 }
+fn nightly_channel(p: &Value, tag: Option<&str>) -> bool {
+    match p["updateChannel"].as_str() {
+        Some(channel) => channel == "nightly",
+        None => tag.and_then(|t| rank(t, false)).is_none(),
+    }
+}
 impl Updates {
     pub fn new(p: &Value) -> Self {
         Self {
@@ -278,7 +284,7 @@ impl Updates {
             .into(),
             offer: None,
             stage: None,
-            nightly: p["updateChannel"].as_str().unwrap_or("nightly") == "nightly",
+            nightly: nightly_channel(p, TAG),
             rx: None,
             next: Instant::now() + Duration::from_secs(2),
         }
@@ -386,6 +392,45 @@ impl Updates {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn stable_release() {
+        assert!(!nightly_channel(&json!({}), Some("v1")));
+        assert!(nightly_channel(&json!({}), Some("nightly-2026-12-26")));
+        assert!(nightly_channel(
+            &json!({"updateChannel":"nightly"}),
+            Some("v1")
+        ));
+        assert!(!nightly_channel(
+            &json!({"updateChannel":"stable"}),
+            Some("nightly-2026-12-26")
+        ));
+        let release = json!({"tag_name":"v1","prerelease":false,"draft":false,"assets":[
+            {"name":"Field-universal.zip","size":20},{"name":"Field-x64.msi","size":10},
+            {"name":"Field-version-13.35.1930.txt"},{"name":"SHA256SUMS"}]});
+        for asset in ["Field-universal.zip", "Field-x64.msi"] {
+            let offer = select(
+                std::slice::from_ref(&release),
+                false,
+                "nightly-2026-12-26",
+                "13.35.1929",
+                asset,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(offer.tag, "v1");
+            assert!(
+                select(
+                    std::slice::from_ref(&release),
+                    false,
+                    "v1",
+                    "13.35.1930",
+                    asset
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
     #[test]
     fn channels_and_versions() {
         let package = "Field-x64.msi";
