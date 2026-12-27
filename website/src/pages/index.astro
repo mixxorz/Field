@@ -29,16 +29,19 @@ const views = [
         </div>
         <div class="w-full md:w-auto">
           <div class="grid grid-cols-2 gap-3">
-            <a class="download" data-file="Field-universal.zip" href={repo + '/releases'} aria-label="Download macOS nightly ZIP">
+            <a class="download" data-file="Field-universal.zip" href={repo + '/releases/latest/download/Field-universal.zip'} aria-label="Download macOS stable ZIP">
               <svg width="16" height="18" viewBox="0 0 16 18" fill="currentColor" aria-hidden="true"><path d="M11.4 0C11.5 2 10 4 7.9 4 7.8 2 9.4.2 11.4 0ZM15 6c-3 1.8-2.7 5.5.4 6.8-1 2.7-2.6 5.4-4.2 5-2.5-1-2.8-1-5.1 0C3.7 18.8.4 13.6.4 9.7.4 6.6 2.5 4.3 5.1 4.3c1.3 0 2.3.9 3.1.9 1 0 2.1-1 3.5-1 1.4 0 2.5.6 3.3 1.8Z"/></svg>
               macOS
             </a>
-            <a class="download" data-file="Field-x64.msi" href={repo + '/releases'} aria-label="Download Windows nightly MSI">
+            <a class="download" data-file="Field-x64.msi" href={repo + '/releases/latest/download/Field-x64.msi'} aria-label="Download Windows stable MSI">
               <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 0h7.5v7.5H0zm8.5 0H16v7.5H8.5zM0 8.5h7.5V16H0zm8.5 0H16V16H8.5z"/></svg>
               Windows
             </a>
           </div>
-          <a id="release" class="mt-3 block text-center text-sm text-muted" href={repo + '/releases'}>Nightly builds on GitHub</a>
+          <div class="mt-3 flex flex-wrap justify-center gap-x-4 text-sm text-muted">
+            <a href={repo + '/releases/latest'}>Latest stable</a>
+            <a id="nightly" href={repo + '/releases'}>Nightly builds</a>
+          </div>
         </div>
       </header>
 
@@ -101,7 +104,7 @@ const views = [
             <div class="flex justify-between gap-4 border-b border-line pb-3"><dt>macOS 14+</dt><dd class="text-right text-muted">Apple silicon or Intel</dd></div>
             <div class="flex justify-between gap-4 py-3"><dt>Windows 11</dt><dd class="text-right text-muted">x64 with GPU acceleration</dd></div>
           </dl>
-          <p class="text-sm leading-relaxed text-muted">Nightly test builds may trigger security warnings. The Mac app is ad hoc signed and unnotarized. The Windows installer is unsigned.</p>
+          <p class="text-sm leading-relaxed text-muted">Downloads may trigger security warnings. The Mac app is ad hoc signed and unnotarized. The Windows installer is unsigned.</p>
           <a class="mt-3 inline-block text-sm text-accent" href={repo + '/blob/main/NIGHTLY.md'}>Installation notes</a>
         </section>
       </div>
