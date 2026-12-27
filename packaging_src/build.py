@@ -2,7 +2,7 @@
 """Offline build orchestration. No Python components in the runtime."""
 
 from pathlib import Path
-import os, sys, subprocess, shutil, zipfile, plistlib, json
+import os, sys, subprocess, shutil, zipfile, plistlib, json, tomllib
 
 root = Path.cwd()
 target = root / "target"
@@ -30,7 +30,7 @@ def compliance(path):
     shutil.copytree("legal", path / "legal", dirs_exist_ok=True)
     shutil.copytree("out/notices", path / "third-party", dirs_exist_ok=True)
     (path / "revision.json").write_text(
-        json.dumps(dict(version=version, tag=tag, sha=sha, channel="nightly"))
+        json.dumps(dict(version=version, tag=tag, sha=sha, channel="stable" if tag.startswith("v") else "nightly"))
     )
 
 
@@ -126,7 +126,7 @@ else:
         CFBundleIdentifier="audio.field.analyzer",
         CFBundleExecutable="Field",
         CFBundleVersion=version,
-        CFBundleShortVersionString="0.8.0",
+        CFBundleShortVersionString=tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"],
         CFBundleIconName="Field",
         CFBundleIconFile="Field.icns",
         LSMinimumSystemVersion="14.0",
