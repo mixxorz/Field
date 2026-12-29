@@ -199,26 +199,34 @@ fn check(nightly: bool) -> Result<Option<Offer>> {
         "Field-universal.zip",
     );
     #[cfg(windows)]
-    {
-        // Pin both feed and payload to the same eligible GitHub release.
-        let feed = format!("releases.{}.json", channel(nightly));
-        let Some(mut o) = select(entries, nightly, installed, crate::VERSION, &feed)? else {
-            return Ok(None);
-        };
-        o.asset = windows_asset(&o);
-        let listing = entries
-            .iter()
-            .find(|r| r["tag_name"] == o.tag)
-            .context("Release missing")?;
-        let assets = listing["assets"].as_array().context("No assets")?;
-        o.size = assets
-            .iter()
-            .find(|a| a["name"] == o.asset)
-            .and_then(|a| a["size"].as_u64())
-            .context("Missing Windows update")?;
-        ensure!((1..=MAX).contains(&o.size), "Invalid package size");
-        Ok(Some(o))
-    }
+    select_windows(entries, nightly, installed, crate::VERSION)
+}
+
+#[cfg(any(windows, test))]
+fn select_windows(
+    entries: &[Value],
+    nightly: bool,
+    installed: &str,
+    current: &str,
+) -> Result<Option<Offer>> {
+    // Pin both feed and payload to the same eligible GitHub release.
+    let feed = format!("releases.{}.json", channel(nightly));
+    let Some(mut o) = select(entries, nightly, installed, current, &feed)? else {
+        return Ok(None);
+    };
+    o.asset = windows_asset(&o);
+    let listing = entries
+        .iter()
+        .find(|r| r["tag_name"] == o.tag)
+        .context("Release missing")?;
+    let assets = listing["assets"].as_array().context("No assets")?;
+    o.size = assets
+        .iter()
+        .find(|a| a["name"] == o.asset)
+        .and_then(|a| a["size"].as_u64())
+        .context("Missing Windows update")?;
+    ensure!((1..=MAX).contains(&o.size), "Invalid package size");
+    Ok(Some(o))
 }
 pub struct Stage {
     dir: tempfile::TempDir,
@@ -525,6 +533,31 @@ mod tests {
         assert!(version("13.28.65536").is_err());
         assert!(rank("nightly-2026-02-30", true).is_none());
     }
+    #[test]
+    fn windows_feed_and_payload_must_belong_to_the_same_release() {
+        for (tag, nightly, suffix) in [
+            ("v2", false, "win-x64"),
+            ("nightly-2026-12-29", true, "win-x64-nightly"),
+        ] {
+            let package = format!("audio.field.analyzer-13.41.123-{suffix}-full.nupkg");
+            let mut r = json!({"tag_name":tag,"draft":false,"prerelease":nightly,"assets":[
+                {"name":"Field-version-13.41.123.txt"},
+                {"name":format!("releases.{suffix}.json"),"size":512},
+                {"name":package,"size":4096}
+            ]});
+            let pick = |r: &Value, current| {
+                select_windows(std::slice::from_ref(r), nightly, "pr", current)
+            };
+            let o = pick(&r, "13.41.122").unwrap().unwrap();
+            assert_eq!((o.asset, o.size), (package, 4096));
+            assert!(pick(&r, "13.41.123").unwrap().is_none());
+            r["assets"][2]["name"] = json!("unrelated.nupkg");
+            assert!(pick(&r, "13.41.122").is_err());
+            r["assets"][1]["name"] = json!("releases.win-x64-test.json");
+            assert!(pick(&r, "13.41.122").unwrap().is_none());
+        }
+    }
+
     // Only the hosted packaging job runs this binary in a disposable install.
     // The production app never contains the fixture signer or accepts a local feed.
     #[cfg(windows)]
