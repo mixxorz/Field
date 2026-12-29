@@ -87,6 +87,16 @@ jobs:
             echo "Refusing to reuse $TAG"
             exit 1
           fi
+          channel=win-x64-nightly
+          if [[ "$TAG" == v* ]]; then channel=win-x64; fi
+          if [[ "$TAG" == test-* ]]; then channel=win-x64-test; fi
+          mkdir payload
+          cp packages/Field-universal/{Field-universal.zip,Field-source.zip,Field-version-"$VERSION".txt} \
+             packages/Field-windows/{Field-Setup.exe,Field-x64.msi,releases."$channel".json,audio.field.analyzer-"$VERSION"-"$channel"-full.nupkg} \
+             packages/Field-sources/Field-Rust-source.zip payload/
+          cmp packages/Field-sources/Field-source.zip payload/Field-source.zip
+          (cd payload && sha256sum * > SHA256SUMS)
+          windows='Windows x64 — Quit Field. If upgrading from the old Windows installer (including v1), uninstall Field once in Settings → Apps first. Run Field-Setup.exe, or use Field-x64.msi for MSI deployments. Keep using the same installer type. Both are unsigned.'
           if [[ "$TAG" == v* ]]; then
             # Only the pinned manual stable dispatch can produce vN (see plan.py).
             test -n "$STABLE_NOTES"
@@ -98,16 +108,13 @@ jobs:
               echo 'Stable build must be newer than published packages'
               exit 1
             fi
-            mkdir stable
-            cp packages/Field-universal/{Field-universal.zip,Field-source.zip,Field-version-"$VERSION".txt} \
-              packages/Field-windows/Field-x64.msi packages/Field-sources/Field-Rust-source.zip stable/
-            cmp packages/Field-sources/Field-source.zip stable/Field-source.zip
-            (cd stable && sha256sum Field-* > SHA256SUMS)
             {
               printf '%s\n\n' "$STABLE_NOTES"
+              echo "$windows"
+              echo
               echo "Build $VERSION · [Source](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA) · [Third-party notices](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/THIRD_PARTY_NOTICES.md)"
             } > notes.md
-            gh release create "$TAG" --target "$GITHUB_SHA" --latest --title "Field $TAG" --notes-file notes.md stable/*
+            gh release create "$TAG" --target "$GITHUB_SHA" --latest --title "Field $TAG" --notes-file notes.md payload/*
             exit 0
           fi
           {
@@ -115,8 +122,9 @@ jobs:
             if [[ "$TAG" == test-* ]]; then
               echo 'Manual test build. This is separate from the scheduled nightly channel.'
             fi
-            echo 'Unsigned Windows x64 MSI and ad hoc signed Universal 2 Mac app. Keep sessions outside the installation. No signing key for in-app installation.'
-            echo 'Manual installation only. Windows x64 users should open Field-x64.msi. On Intel or Apple silicon Macs running macOS 14+, extract Field-universal.zip.'
+            echo "$windows"
+            echo 'Update checks are available. Installation is manual. Keep sessions outside the installation folder.'
+            echo 'For Intel or Apple silicon Macs running macOS 14+, extract the ad hoc signed Field-universal.zip.'
             echo "Field-source.zip contains Field and its native audio build inputs. Field-Rust-source.zip contains the locked Rust dependencies. [Build instructions](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/BUILDING.md) · [Third-party notices](https://github.com/mixxorz/Field/blob/$GITHUB_SHA/THIRD_PARTY_NOTICES.md)"
             if [[ -n "$PREVIOUS" ]]; then
               git log --format='- %s (%h)' "$PREVIOUS..$GITHUB_SHA"
@@ -124,5 +132,4 @@ jobs:
           } > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "Field $TAG" --notes-file notes.md \
-            packages/Field-universal/Field-universal.zip packages/Field-windows/Field-x64.msi \
-            packages/Field-sources/Field-Rust-source.zip packages/Field-universal/Field-source.zip "packages/Field-universal/Field-version-$VERSION.txt"
+            payload/*

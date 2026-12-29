@@ -32,8 +32,12 @@ The source archive comes from HEAD.
    - **macOS** requires Xcode 26 and both targets installed with
      `rustup target add aarch64-apple-darwin x86_64-apple-darwin`. Output is `out/Field-universal.zip`.
    - **Windows** requires Visual Studio C++ x64. The build creates `dist/Field`.
-     [windows.ps1](packaging_src/windows.ps1) builds and tests the MSI with WiX 5.0.2.
-     Run it only on disposable GitHub-hosted runners because it installs and removes Field.
+     With the .NET 8 SDK, run `./packaging_src/windows.ps1` in PowerShell 7 to
+     install the pinned Velopack CLI locally and build Setup, per-user MSI, feed
+     and full package in `out/`. Use a fresh build directory for each version.
+     Only run `test_windows.ps1` in the packaging workflow on disposable Windows
+     runners. It installs and removes Field. The PR-only update test signs a local
+     fixture with a test key in a separate test executable, never in the app.
 
 Distribute the matching `Field-source.zip` and `Field-Rust-source.zip` alongside
 the binaries. The first includes the build scripts and native audio sources.
