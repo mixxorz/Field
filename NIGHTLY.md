@@ -6,9 +6,10 @@ Quit Field before upgrading. Keep recordings outside the installation folder.
 
 - **macOS 14 or later** — Extract `Field-universal.zip` and move Field.app to Applications.
   The app supports Apple silicon and Intel. It is ad hoc signed and has not been notarized.
-- **Windows 11 x64** — Run `Field-Setup.exe` and open Field from Start.
-  The per-user `Field-x64.msi` is also available. Both are unsigned.
-  Use the same installer type for subsequent upgrades.
+- **Windows 11 x64** — Run `Field-Setup.exe`. Field opens when setup finishes.
+  For a wizard with a Finish button, use the per-user `Field-x64.msi` instead.
+  Both are unsigned. Keep using the same installer type for subsequent upgrades.
+  For an optional desktop shortcut, open Start → All and drag Field to the desktop.
 
 **Moving from v1 or a pre-Velopack nightly?** Before installing a release
 that includes Setup, close Field and uninstall the old copy once in
