@@ -45,3 +45,8 @@ The distribution includes a dependency list in `third-party/crates.txt`,
 upstream notices in `third-party/` and additional license texts for
 [MIT](legal/MIT.txt), [Apache-2.0](legal/Apache-2.0.txt) and [MPL-2.0](legal/MPL-2.0.txt).
 The matching `Field-Rust-source.zip` contains the crate sources and inline notices.
+
+## Windows installer and updater
+
+[Velopack 1.2.161](https://github.com/velopack/velopack/tree/92d6a1c91716729d449034df5c50307dcce39493)
+© 2021 Caelan Sayler and © 2024 Velopack Ltd. [MIT license](legal/Velopack.txt).
