@@ -31,7 +31,7 @@ function Invoke-Msi($action, $file) {
     Invoke-Setup msiexec.exe "$action `"$file`" /qn /norestart /l*v installer.log"
 }
 function Assert-Apps($count) {
-    $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -eq 'Field' -and $_.SystemComponent -ne 1 })
     Write-Host "Installed Field entries: $($entries.Count) $($entries.PSChildName) $($entries.DisplayVersion)"
     if ($entries.Count -ne $count) {throw 'Incorrect Installed Apps count'}
@@ -39,6 +39,13 @@ function Assert-Apps($count) {
     if (Test-Path "$programs\Field (ASIO).lnk") {throw 'Old ASIO shortcut remains'}
     if (@(Get-ChildItem $programs -Recurse -Filter Field.lnk).Count -ne $count) {throw 'Start shortcut count'}
     if (!$count -and (Test-Path "$path\Field.exe")) {throw 'Uninstall failed'}
+}
+function Close-FirstLaunch {
+    Wait-For { Get-Process Field -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Field' } } 'First launch'
+    $app = Get-Process Field | Where-Object { $_.MainWindowTitle -eq 'Field' } | Select-Object -First 1
+    if ($app.Path -ne "$path\Field.exe") {throw 'Unexpected first launch target'}
+    Start-Sleep -Seconds 2
+    if (!$app.CloseMainWindow() -or !$app.WaitForExit(30000)) {throw 'Could not close Field'}
 }
 function Assert-Smoke($name) {
     Wait-For { (Test-Path "$path\Field-$name.png") -and !(Get-Process Field -ErrorAction SilentlyContinue) } "Field $name"
@@ -61,6 +68,8 @@ function Remove-Setup {
     Assert-Apps 0
 }
 function Test-Data {
+    $data = Get-Content "$settings\Field.json" -Raw | ConvertFrom-Json
+    if ($data.'offset/fixture' -ne 120 -or $data.'profile/fixture'.offset -ne 120 -or $data.updateChannel -ne 'stable') {throw 'Settings lost'}
     foreach ($file in $files.Keys) {
         if ((Get-FileHash $file).Hash -ne $files[$file]) {throw "User file changed: $file"}
     }
@@ -87,15 +96,15 @@ $other = $shell.CreateShortcut($desktop)
 $other.TargetPath = "$env:WINDIR\System32\notepad.exe"
 $other.Save()
 $files = @{}
-foreach ($file in @($desktop,$session,"$settings\Field.json","$settings\Field.ini")) { $files[$file] = (Get-FileHash $file).Hash }
+foreach ($file in @($desktop,$session,"$settings\Field.ini")) { $files[$file] = (Get-FileHash $file).Hash }
 
 if ($env:TAG -like 'pr-*') {
     Remove-Legacy v1 8e505ec63cc1589a9e9667f06b7155912c8868b126d01830b2149108334ea366
 }
 # The standard interactive installer starts Field after extraction.
-Invoke-Setup $setup '-- --smoke --spectrogram --require-driver --require-asio --require-updater'
-Assert-Smoke spectrogram
-Assert-Smoke live
+$first = Start-Process $setup -PassThru
+if (!$first.WaitForExit(90000) -or $first.ExitCode) {throw 'Setup failed'}
+Close-FirstLaunch
 Test-Launch
 Test-Data
 $dll = "$path\FieldASIO.dll"
@@ -134,7 +143,7 @@ Invoke-Setup "$pwd\dist\previous\$id-$channel-Setup.exe" '--silent'
 Assert-Apps 1
 
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
-$p = Start-Process $setup -ArgumentList '-- --smoke' -PassThru
+$p = Start-Process $setup -PassThru
 Wait-For { $p.Refresh(); $p.MainWindowHandle -ne 0 } 'Setup dialog'
 Start-Sleep -Milliseconds 800
 $window = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
@@ -149,9 +158,19 @@ $controls = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[
 Write-Host "Setup: $($controls | ForEach-Object { $_.Current.Name })"
 $button = $controls | Where-Object { $_.Current.Name -eq 'Update' } | Select-Object -First 1
 if (!$button) {throw 'Missing Setup update prompt'}
-$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+# The native task dialog exposes its button handle but not UIA InvokePattern.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SetupButton {
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+'@
+$handle = $button.Current.NativeWindowHandle
+if (!$handle -or ![SetupButton]::PostMessage($handle, 0x00F5, 0, 0)) {throw 'Could not click Update'}
 if (!$p.WaitForExit(90000) -or $p.ExitCode) {throw 'Interactive update failed'}
-Assert-Smoke live
+Close-FirstLaunch
 Test-Launch
 Remove-Setup
 Test-Data
