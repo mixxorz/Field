@@ -363,6 +363,9 @@ impl Updates {
             next: Instant::now() + Duration::from_secs(2),
         }
     }
+    pub fn available(&self) -> bool {
+        self.offer.is_some() || self.stage.is_some()
+    }
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -436,7 +439,7 @@ impl Updates {
         });
     }
     pub fn tick(&mut self, auto: bool) -> bool {
-        if auto && Instant::now() >= self.next {
+        if auto && self.stage.is_none() && Instant::now() >= self.next {
             self.start(false)
         }
         let Some(Ok(event)) = self.rx.as_ref().map(|r| r.try_recv()) else {
@@ -642,5 +645,15 @@ mod tests {
         std::fs::write(&file, b"edit").unwrap();
         assert!(stage.verify(public).is_err());
         assert!(KEY.is_none());
+
+        let mut updates = Updates::new(&json!({}));
+        assert!(!updates.available());
+        updates.offer = Some(stage.offer.clone());
+        assert!(updates.available());
+        updates.offer = None;
+        updates.stage = Some(stage);
+        updates.next = Instant::now();
+        updates.tick(true);
+        assert!(updates.available() && !updates.busy());
     }
 }

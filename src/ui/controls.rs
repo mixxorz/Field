@@ -168,7 +168,7 @@ impl Ui {
                 "Reports…".into(),
                 "Reopen last session".into(),
                 "Recording alarm…".into(),
-                if self.updates.offer.is_some() {
+                if self.updates.available() {
                     "●  Update available"
                 } else {
                     "Check for Updates…"
@@ -917,7 +917,9 @@ impl Ui {
             }
             "updates" => {
                 self.show(id);
-                self.updates.start(false)
+                if !self.updates.available() {
+                    self.updates.start(false)
+                }
             }
             "check" => self.updates.start(false),
             "download" => self.updates.start(true),
