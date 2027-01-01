@@ -60,12 +60,24 @@ jobs:
         run: python -m pip install --require-hashes -r packaging_src/pefile.txt
       - run: python packaging_src/build.py
       - if: runner.os == 'Windows'
-        run: ./packaging_src/windows.ps1
+        name: Package and verify Windows installers
+        run: |
+          . ./packaging_src/windows.ps1
+          if ($env:TAG -like 'pr-*') {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
+            $test = cargo test --locked --release --target x86_64-pc-windows-msvc --no-run --message-format=json |
+              ForEach-Object { $_ | ConvertFrom-Json } |
+              Where-Object { $_.profile.test -and $_.executable -and $_.target.name -eq 'field' }
+            if ($LASTEXITCODE) {throw 'Update fixture build failed'}
+            Copy-Item $test.executable check.exe
+          }
+          ./packaging_src/test_windows.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
         with:
           name: Smoke-Windows
           path: |
+            Field-Setup.png
             Field-live.png
             Field-spectrogram.png
           if-no-files-found: error
@@ -78,6 +90,9 @@ jobs:
             out/Field-universal.zip
             out/Field-*.txt
             out/Field-*.msi
+            out/Field-Setup.exe
+            out/releases.win-*.json
+            out/audio.field.analyzer-*-full.nupkg
           if-no-files-found: error
           retention-days: 7
       # Compare identical instrumented source copies only after packaging.

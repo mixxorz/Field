@@ -589,7 +589,7 @@ impl Ui {
             )
         }
         f.btn(w - 49., 5., 39., "menu", "•••");
-        if self.updates.offer.is_some() {
+        if self.updates.available() {
             f.rect([w - 15., 5., 5., 5.], ORANGE)
         }
         f.rect([8., 37., w - 16., 37.], PANEL);

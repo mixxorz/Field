@@ -29,6 +29,12 @@ fn main() {
         }
         return;
     }
+    // Installer hooks must exit before GPUI or device discovery starts. A pending
+    // package is never authority to restart, including after a crash.
+    #[cfg(windows)]
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .run();
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         cx.text_system()

@@ -168,7 +168,7 @@ impl Ui {
                 "Reports…".into(),
                 "Reopen last session".into(),
                 "Recording alarm…".into(),
-                if self.updates.offer.is_some() {
+                if self.updates.available() {
                     "●  Update available"
                 } else {
                     "Check for Updates…"
@@ -917,10 +917,19 @@ impl Ui {
             }
             "updates" => {
                 self.show(id);
-                self.updates.start(false)
+                if !self.updates.available() {
+                    self.updates.start(false)
+                }
             }
             "check" => self.updates.start(false),
             "download" => self.updates.start(true),
+            "release" => {
+                let offer = self.updates.offer.as_ref().context("Check again")?;
+                cx.open_url(&format!(
+                    "https://github.com/mixxorz/Field/releases/tag/{}",
+                    offer.tag
+                ));
+            }
             "auto" => {
                 self.l.prefs.data["autoUpdates"] = json!(self.l.prefs.data["autoUpdates"] != true);
                 if self.l.prefs.data["autoUpdates"] == true {
@@ -1454,8 +1463,12 @@ impl Ui {
                         f.btn(a, bottom, 126., "check", "Check again");
                         if u.stage.is_some() {
                             f.btn(a + 133., bottom, 180., "restart", "Install & Restart")
-                        } else if u.offer.is_some() && KEY.is_some() {
-                            f.btn(a + 133., bottom, 180., "download", "Download")
+                        } else if u.offer.is_some() {
+                            if KEY.is_some() {
+                                f.btn(a + 133., bottom, 180., "download", "Download")
+                            } else {
+                                f.btn(a + 133., bottom, 180., "release", "View release")
+                            }
                         }
                     }
                 }

@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Write},
-    process::Command,
     time::{Duration, Instant},
 };
 pub const KEY: Option<[u8; 32]> = None;
@@ -149,6 +148,24 @@ fn fetch(mut url: String) -> Result<ureq::Body> {
     }
     bail!("Too many redirects")
 }
+#[cfg(any(windows, test))]
+fn channel(nightly: bool) -> &'static str {
+    if nightly {
+        "win-x64-nightly"
+    } else {
+        "win-x64"
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_asset(o: &Offer) -> String {
+    format!(
+        "audio.field.analyzer-{}-{}-full.nupkg",
+        o.version,
+        channel(o.nightly)
+    )
+}
+
 fn check(nightly: bool) -> Result<Option<Offer>> {
     let installed = TAG.context("Install a packaged build to enable checks")?;
     let url = format!(
@@ -168,21 +185,48 @@ fn check(nightly: bool) -> Result<Option<Offer>> {
         r => r?,
     };
     let v: Value = serde_json::from_slice(&b.with_config().limit(4000000).read_to_vec()?)?;
-    select(
-        if nightly {
-            v.as_array().context("Invalid feed")?
-        } else {
-            std::slice::from_ref(&v)
-        },
+    let entries = if nightly {
+        v.as_array().context("Invalid feed")?
+    } else {
+        std::slice::from_ref(&v)
+    };
+    #[cfg(not(windows))]
+    return select(
+        entries,
         nightly,
         installed,
         crate::VERSION,
-        if cfg!(windows) {
-            "Field-x64.msi"
-        } else {
-            "Field-universal.zip"
-        },
-    )
+        "Field-universal.zip",
+    );
+    #[cfg(windows)]
+    select_windows(entries, nightly, installed, crate::VERSION)
+}
+
+#[cfg(any(windows, test))]
+fn select_windows(
+    entries: &[Value],
+    nightly: bool,
+    installed: &str,
+    current: &str,
+) -> Result<Option<Offer>> {
+    // Pin both feed and payload to the same eligible GitHub release.
+    let feed = format!("releases.{}.json", channel(nightly));
+    let Some(mut o) = select(entries, nightly, installed, current, &feed)? else {
+        return Ok(None);
+    };
+    o.asset = windows_asset(&o);
+    let listing = entries
+        .iter()
+        .find(|r| r["tag_name"] == o.tag)
+        .context("Release missing")?;
+    let assets = listing["assets"].as_array().context("No assets")?;
+    o.size = assets
+        .iter()
+        .find(|a| a["name"] == o.asset)
+        .and_then(|a| a["size"].as_u64())
+        .context("Missing Windows update")?;
+    ensure!((1..=MAX).contains(&o.size), "Invalid package size");
+    Ok(Some(o))
 }
 pub struct Stage {
     dir: tempfile::TempDir,
@@ -214,43 +258,73 @@ impl Stage {
     pub fn install(self, nightly: bool) -> Result<()> {
         ensure!(self.offer.nightly == nightly, "Check channel again");
         let digest = self.verify(KEY.context("No trusted key")?)?;
-        let exe = std::env::current_exe()?;
-        let mut c;
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c = Command::new(
-                std::path::PathBuf::from(
-                    std::env::var_os("SystemRoot").context("No system directory")?,
-                )
-                .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
-            );
-            c.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                include_str!("install.ps1"),
-            ])
-            .creation_flags(0x08000200);
-        }
+        return self.apply_windows(&digest, vec![]);
         #[cfg(not(windows))]
         {
+            let exe = std::env::current_exe()?;
             let app = exe.ancestors().nth(3).context("No application bundle")?;
             ensure!(
                 cfg!(target_os = "macos") && app.ends_with("Field.app"),
                 "Not a Mac bundle"
             );
-            c = Command::new("/bin/sh");
-            c.args(["-c", include_str!("install.sh")])
-                .env("FIELD_APP", app);
+            std::process::Command::new("/bin/sh")
+                .args(["-c", include_str!("install.sh")])
+                .env("FIELD_APP", app)
+                .current_dir(self.dir.path())
+                .env("FIELD_PACKAGE", self.dir.path().join(self.offer.asset))
+                .env("FIELD_PID", std::process::id().to_string())
+                .env("FIELD_HASH", digest)
+                .env("FIELD_EXE", exe)
+                .spawn()?;
+            let _ = self.dir.keep();
+            Ok(())
         }
-        c.current_dir(self.dir.path())
-            .env("FIELD_PACKAGE", self.dir.path().join(self.offer.asset))
-            .env("FIELD_PID", std::process::id().to_string())
-            .env("FIELD_HASH", digest)
-            .env("FIELD_EXE", exe)
-            .spawn()?;
-        let _ = self.dir.keep();
+    }
+
+    // Use Velopack's local source only after authenticating the full package.
+    // GitHub hashes and unsigned feed metadata alone cannot authorize installation.
+    #[cfg(windows)]
+    fn apply_windows(&self, digest: &str, args: Vec<String>) -> Result<()> {
+        use velopack::{UpdateCheck, UpdateManager, UpdateOptions, locator, sources::FileSource};
+        let o = &self.offer;
+        let manager = UpdateManager::new(
+            FileSource::new(self.dir.path()),
+            Some(UpdateOptions {
+                ExplicitChannel: Some(channel(o.nightly).into()),
+                AllowVersionDowngrade: false,
+                ..Default::default()
+            }),
+            None,
+        )?;
+        let UpdateCheck::UpdateAvailable(info) = manager.check_for_updates()? else {
+            bail!("No newer Windows package")
+        };
+        let asset = &info.TargetFullRelease;
+        ensure!(
+            manager.get_app_id() == "audio.field.analyzer"
+                && asset.PackageId == manager.get_app_id()
+                && asset.Version == o.version
+                && asset.FileName == windows_asset(o)
+                && asset.FileName == o.asset
+                && asset.Size == o.size
+                && asset.SHA256.eq_ignore_ascii_case(digest)
+                && info.DeltasToTarget.is_empty(),
+            "Windows feed does not match signed package"
+        );
+        manager.download_updates(&info, None)?;
+        // Velopack may reuse an existing cache file. Check the actual handoff bytes too.
+        let path = locator::auto_locate_app_manifest(locator::LocationContext::FromCurrentExe)?
+            .get_packages_dir()
+            .join(&asset.FileName);
+        let mut hash = Sha256::new();
+        ensure!(
+            !path.is_symlink()
+                && std::io::copy(&mut File::open(path)?, &mut hash)? == o.size
+                && format!("{:x}", hash.finalize()) == digest,
+            "Changed cached package"
+        );
+        manager.wait_exit_then_apply_updates(*info, false, true, args)?;
         Ok(())
     }
 }
@@ -289,6 +363,9 @@ impl Updates {
             next: Instant::now() + Duration::from_secs(2),
         }
     }
+    pub fn available(&self) -> bool {
+        self.offer.is_some() || self.stage.is_some()
+    }
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -326,6 +403,18 @@ impl Updates {
                         .read_to_vec()?,
                 )?;
                 let dir = tempfile::tempdir()?;
+                #[cfg(windows)]
+                {
+                    let feed = format!("releases.{}.json", channel(nightly));
+                    let index = fetch(format!(
+                        "https://github.com/mixxorz/Field/releases/download/{}/{}",
+                        o.tag, feed
+                    ))?
+                    .with_config()
+                    .limit(1_000_000)
+                    .read_to_vec()?;
+                    std::fs::write(dir.path().join(feed), index)?;
+                }
                 let mut f = File::create_new(dir.path().join(&o.asset))?;
                 let mut body = fetch(url)?;
                 let mut r = body.as_reader();
@@ -350,7 +439,7 @@ impl Updates {
         });
     }
     pub fn tick(&mut self, auto: bool) -> bool {
-        if auto && Instant::now() >= self.next {
+        if auto && self.stage.is_none() && Instant::now() >= self.next {
             self.start(false)
         }
         let Some(Ok(event)) = self.rx.as_ref().map(|r| r.try_recv()) else {
@@ -448,6 +537,77 @@ mod tests {
         assert!(rank("nightly-2026-02-30", true).is_none());
     }
     #[test]
+    fn windows_feed_and_payload_must_belong_to_the_same_release() {
+        for (tag, nightly, suffix) in [
+            ("v2", false, "win-x64"),
+            ("nightly-2026-12-29", true, "win-x64-nightly"),
+        ] {
+            let package = format!("audio.field.analyzer-13.41.123-{suffix}-full.nupkg");
+            let mut r = json!({"tag_name":tag,"draft":false,"prerelease":nightly,"assets":[
+                {"name":"Field-version-13.41.123.txt"},
+                {"name":format!("releases.{suffix}.json"),"size":512},
+                {"name":package,"size":4096}
+            ]});
+            let pick = |r: &Value, current| {
+                select_windows(std::slice::from_ref(r), nightly, "pr", current)
+            };
+            let o = pick(&r, "13.41.122").unwrap().unwrap();
+            assert_eq!((o.asset, o.size), (package, 4096));
+            assert!(pick(&r, "13.41.123").unwrap().is_none());
+            r["assets"][2]["name"] = json!("unrelated.nupkg");
+            assert!(pick(&r, "13.41.122").is_err());
+            r["assets"][1]["name"] = json!("releases.win-x64-test.json");
+            assert!(pick(&r, "13.41.122").unwrap().is_none());
+        }
+    }
+
+    // Only the hosted packaging job runs this binary in a disposable install.
+    // The production app never contains the fixture signer or accepts a local feed.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn installed_update() -> Result<()> {
+        use ed25519_dalek::{Signer, SigningKey};
+        ensure!(
+            std::env::var("RUNNER_ENVIRONMENT")? == "github-hosted",
+            "CI only"
+        );
+        let dir = tempfile::tempdir()?;
+        let mut offer = Offer {
+            tag: "nightly-2026-12-29".into(),
+            nightly: true,
+            asset: String::new(),
+            version: std::env::var("VERSION")?,
+            size: 0,
+            notes: String::new(),
+        };
+        offer.asset = windows_asset(&offer);
+        for name in [&offer.asset, "releases.win-x64-nightly.json"] {
+            std::fs::copy(
+                std::path::Path::new("out").join(name),
+                dir.path().join(name),
+            )?;
+        }
+        let bytes = std::fs::read(dir.path().join(&offer.asset))?;
+        offer.size = bytes.len() as u64;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let key = SigningKey::from_bytes(&[17; 32]);
+        let sig = key.sign(
+            format!(
+                "Field-v1\nnightly\n{}\n{}\n{}\n{}\n{digest}\n",
+                offer.tag, offer.asset, offer.version, offer.size
+            )
+            .as_bytes(),
+        );
+        let stage = Stage { dir, offer, sig };
+        let verified = stage.verify(key.verifying_key().to_bytes())?;
+        stage.apply_windows(
+            &verified,
+            vec!["--smoke".into(), "--require-updater".into()],
+        )
+    }
+
+    #[test]
     fn staged_bytes_and_metadata_authenticated() {
         use ed25519_dalek::{Signer, SigningKey};
         let key = SigningKey::from_bytes(&[17; 32]);
@@ -471,11 +631,29 @@ mod tests {
             },
         };
         assert_eq!(stage.verify(public).unwrap(), digest);
+        assert_eq!(
+            windows_asset(&stage.offer),
+            "audio.field.analyzer-1.2.3-win-x64-full.nupkg"
+        );
         stage.offer.nightly = true;
+        assert_eq!(
+            windows_asset(&stage.offer),
+            "audio.field.analyzer-1.2.3-win-x64-nightly-full.nupkg"
+        );
         assert!(stage.verify(public).is_err());
         stage.offer.nightly = false;
         std::fs::write(&file, b"edit").unwrap();
         assert!(stage.verify(public).is_err());
         assert!(KEY.is_none());
+
+        let mut updates = Updates::new(&json!({}));
+        assert!(!updates.available());
+        updates.offer = Some(stage.offer.clone());
+        assert!(updates.available());
+        updates.offer = None;
+        updates.stage = Some(stage);
+        updates.next = Instant::now();
+        updates.tick(true);
+        assert!(updates.available() && !updates.busy());
     }
 }

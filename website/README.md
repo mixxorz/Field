@@ -8,10 +8,10 @@ Merging website or Pages workflow changes into main deploys to
 https://mitchel.me/Field/. Run **Field website** manually on main to
 retry. Pull requests only build.
 
-The download buttons use GitHub's `releases/latest/download` URLs. Stable
-releases keep the same filenames, so new versions need no Pages rebuild or
-browser API request. Only the separate nightly link uses the public releases
-API. It falls back to the releases list when that API is unavailable.
+The download buttons use GitHub's `releases/latest/download` URLs. The Windows
+button prefers Setup when available on the latest stable release. If the public
+API is unavailable it keeps the stable MSI and the nightly link opens the
+releases list.
 
 The icon is the 256 px image in `icons/Field.ico`. The preview is from
 a 1280 × 800 macOS capture of Field with Loopback Audio. The silent clip
